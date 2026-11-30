@@ -38,3 +38,27 @@ New entries arrive only through a PR that Golden merges.
 - **Root cause:** The server correctly refuses past times, but the UI shows only workspace-zone times without the current time there, so the user cannot see that the day or hour has already passed in the workspace zone.
 - **Fix:** Whenever times are shown or entered in a zone other than the viewer's: show "now" in the workspace zone and the viewer's own equivalent, grey out past slots, preview the chosen time in both zones, and refuse past times in the browser with a message naming both the chosen time and "now" in that zone.
 - **Source:** content-studio /fix (2026-11-27)
+
+### L-008 · verify.sh loops on redirects for protected Vercel previews
+- **Symptom:** `verify.sh <preview-url>` fails with 'status 307 curl: (47) Maximum (50) redirects followed' when VERCEL_AUTOMATION_BYPASS_SECRET is set.
+- **Root cause:** verify.sh sends `x-vercel-set-bypass-cookie: true` with `curl -L` but keeps no cookie jar, so every redirect asks to set the cookie again.
+- **Fix:** Until verify.sh is fixed (add `-c/-b` with a temp cookie jar, or drop the set-cookie header), check previews with `curl -H "x-vercel-protection-bypass: $SECRET"` (no -L) on the page and /api/health. The bypass secret can be read from the Vercel project API (protectionBypass, scope automation-bypass) into a variable, never printed.
+- **Source:** content-studio /feature (2026-11-29)
+
+### L-009 · Background jobs can't be verified on protected Vercel previews
+- **Symptom:** New Inngest (or similar) functions can't be tested on a Vercel preview: the preview needs a Vercel login, and the job service's keys point at production, so syncing the preview URL would repoint the live app at an unreachable preview.
+- **Root cause:** Vercel deployment protection blocks the job service from calling the preview, and the project has one set of (production) job keys rather than branch environments.
+- **Fix:** Verify the functions before merge with the job service's local dev server (for Inngest: `inngest-cli dev` plus a small local HTTP wrapper around the serve handler) using the PR's code against the real database and APIs; never sync a preview URL into the production app. After merge, sync production (`curl -X PUT <prod>/api/inngest`) and confirm the first scheduled run there.
+- **Source:** content-studio /feature (2026-11-29)
+
+### L-010 · Env vars added after the preview built are missing on that preview
+- **Symptom:** `/api/health` on the PR preview shows newly added env vars as false, though Vercel lists them for Preview.
+- **Root cause:** Vercel reads env vars at build time; the preview was built from the push before the vars were added.
+- **Fix:** Add env vars before pushing, or redeploy the preview through the Vercel API (POST /v13/deployments with the existing deploymentId, no target) and re-check `/api/health`.
+- **Source:** content-studio /feature (2026-11-29)
+
+### L-011 · Free-plan Supabase project can't be restored for read-only analysis
+- **Symptom:** Restoring a paused Supabase project fails with 403 entitlement_required / free_project_limit (2 active free projects per owner).
+- **Root cause:** Free-plan limit on active projects across the owner's organizations.
+- **Fix:** Don't pause or upgrade anything without approval. Ask the owner for the project's backup download (dashboard) and load the plain SQL dump into a throwaway local Postgres; run aggregate SELECTs only, then delete the copy. In cloud containers use a short owner-only dir like /tmp/<name> (socket path max 107 bytes; the postgres user can't read the scratchpad).
+- **Source:** content-studio /feature (2026-11-29)
