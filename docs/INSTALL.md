@@ -113,6 +113,11 @@ Set `autofix_max_lines: 0` in the profile for no size limit on feedback fixes.
 4. Save the last report you posted as `~/.agent-kit/reports/<name>/last.md` — new reports copy
    its format and continue its numbering.
 
+**Mirror updates to the client's server (optional).** Create a webhook in the client's channel
+(Edit Channel → Integrations → Webhooks) and add it as `DISCORD_LOG_MIRROR_WEBHOOK=` in
+`secrets.env`. Everything posted to your #logs (status line, shift start/end, runs, failures) and the
+shift-end "unfinished" list are copied there. #approvals stays private. Restart the watcher after adding it.
+
 In #approvals you can then write: `#17 approved`, `#17 <instructions>` (or reply to a watcher
 message about #17), `send` / `edit: <changes>` / `skip` for a report draft, or `report now`.
 The watcher reacts ✅ when it has picked up your message. Only your messages are read.

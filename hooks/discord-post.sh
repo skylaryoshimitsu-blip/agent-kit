@@ -8,6 +8,7 @@
 #   DISCORD_LOG_WEBHOOK, DISCORD_APPROVALS_WEBHOOK,
 #   DISCORD_REPORTS_WEBHOOK, DISCORD_LESSONS_WEBHOOK,
 #   DISCORD_TEAM_WEBHOOK (channel shared with a client's developer; use --mention to ping them)
+#   DISCORD_LOG_MIRROR_WEBHOOK (optional: every #logs message is also sent here)
 #
 # DRY_RUN=1 prints the payload instead of sending it.
 # This script never fails the session: missing config or network errors exit 0.
@@ -65,21 +66,32 @@ fi
 if [ "${DRY_RUN:-0}" = "1" ]; then
   printf '%s\n' "$payload"
   [ -n "$file" ] && echo "[attachment: $file]"
+  [ "$channel" = logs ] && [ -n "${DISCORD_LOG_MIRROR_WEBHOOK:-}" ] && echo "[also mirrored]"
   exit 0
 fi
+
+# Optional mirror: everything sent to #logs is also sent to DISCORD_LOG_MIRROR_WEBHOOK
+# (e.g. a client's own server, so their developer sees the same activity). Off when unset.
+mirror=""
+[ "$channel" = logs ] && mirror="${DISCORD_LOG_MIRROR_WEBHOOK:-}"
+
+send_to() {  # send_to <url> <label>
+  local u="$1" label="$2"
+  if [ -n "$file" ] && [ -f "$file" ]; then
+    curl -sS --max-time 30 --form-string "payload_json=$payload" \
+      -F "files[0]=@$file" "$u" >/dev/null 2>&1 || \
+      echo "discord-post: send with attachment to '$label' failed" >&2
+  else
+    curl -sS --max-time 8 -H 'Content-Type: application/json' \
+      -d "$payload" "$u" >/dev/null 2>&1 || \
+      echo "discord-post: send to '$label' failed" >&2
+  fi
+}
 
 if [ -z "$url" ]; then
   echo "discord-post: webhook for '$channel' not set; message not sent" >&2
-  exit 0
-fi
-
-if [ -n "$file" ] && [ -f "$file" ]; then
-  curl -sS --max-time 30 --form-string "payload_json=$payload" \
-    -F "files[0]=@$file" "$url" >/dev/null 2>&1 || \
-    echo "discord-post: send with attachment to '$channel' failed" >&2
 else
-  curl -sS --max-time 8 -H 'Content-Type: application/json' \
-    -d "$payload" "$url" >/dev/null 2>&1 || \
-    echo "discord-post: send to '$channel' failed" >&2
+  send_to "$url" "$channel"
 fi
+[ -n "$mirror" ] && send_to "$mirror" "$channel mirror"
 exit 0
