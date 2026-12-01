@@ -98,17 +98,22 @@ trivial() {
 }
 
 # --- live status message (edited in place) --------------------------------
-status() {
-  local text="$1" url="${DISCORD_LOG_WEBHOOK:-}" id payload resp
+status() {  # live status line, edited in place in #logs (and in the mirror, if set)
+  local text="$1"
   if [ "${DRY_RUN:-0}" = 1 ]; then echo "[status] $text" >&2; return; fi
+  status_one "${DISCORD_LOG_WEBHOOK:-}" status_msg "$text"
+  status_one "${DISCORD_LOG_MIRROR_WEBHOOK:-}" status_msg_mirror "$text"
+}
+status_one() {  # status_one <webhook url> <state key> <text>
+  local url="$1" key="$2" text="$3" id payload resp
   [ -z "$url" ] && return
   payload="$(jq -n --arg c "$text" '{content: $c, allowed_mentions: {parse: []}}')"
-  id="$(st_get .status_msg)"
+  id="$(st_get ".$key // empty")"
   if [ -n "$id" ] && curl -sf --max-time 10 -X PATCH -H 'Content-Type: application/json' \
        -d "$payload" "$url/messages/$id" >/dev/null 2>&1; then return; fi
   resp="$(curl -sf --max-time 10 -H 'Content-Type: application/json' -d "$payload" "$url?wait=true" 2>/dev/null)" || return
   id="$(printf '%s' "$resp" | jq -r '.id // empty')"
-  [ -n "$id" ] && st_jq --arg i "$id" '.status_msg = $i'
+  [ -n "$id" ] && st_jq --arg k "$key" --arg i "$id" '.[$k] = $i'
 }
 
 # --- Claude runs (one at a time, in the background) ----------------------
@@ -446,8 +451,13 @@ while :; do
           (.fails // {} | to_entries[] | select(.value < 3) | "• failed \(.value)x, will retry next shift: #\(.key)"),
           (if (.paused_until // 0) > now then "• paused for the Claude usage limit" else empty end),
           (.cmds // [] | .[] | "• queued from Discord: \(.type) \(if .n != "" and .type != "report" then "#\(.n)" else "" end)") ] | join("\n")' "$STATE")"
-      [ -n "$open_items" ] && mine approvals "🟡 Unfinished at shift end ($REPO):
+      if [ -n "$open_items" ]; then
+        mine approvals "🟡 Unfinished at shift end ($REPO):
 $open_items"
+        # The mirror gets the same list without the retry instructions (those are for Golden).
+        [ -n "${DISCORD_LOG_MIRROR_WEBHOOK:-}" ] && DISCORD_LOG_WEBHOOK="" bash "$KIT/hooks/discord-post.sh" logs "🟡 Unfinished at shift end ($REPO):
+$(printf '%s\n' "$open_items" | sed -E 's/ — reply .* to retry$//; s/ — will finish off shift$//')" >&2
+      fi
       status "😴 Watcher off shift — $REPO · resumes at the next shift ($HOURS local, days $DAYS)"
       if [ "$REPORT_EVERY_SHIFTS" -gt 0 ] && [ "$(st_get .report.shifts)" -ge "$REPORT_EVERY_SHIFTS" ] && [ "$(st_get .report.draft)" != ready ]; then
         queue_cmd report report ""
