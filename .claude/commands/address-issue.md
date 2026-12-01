@@ -11,7 +11,8 @@ You post on GitHub under Golden's account, as "Developer 3". Match the tone and 
 1. **Read the issue:** `gh issue view <n> --comments`. Focus on the reviewer's comments posted after Golden's account last commented. Read the earlier thread too, for context: approach documents, revision numbers, what has been approved.
 2. **Classify each new comment** and post one decision line per comment to #logs:
    `discord-post.sh logs "🔎 <reviewer> on issue #<n>: <type> → <what you'll do>"`
-   - **Acknowledgment / approval with nothing to do:** no action.
+   - **Acknowledgment / approval with nothing to do:** no action. If the comment also lists things still owed (submission items, evidence, docs, tests), it is **remaining work**, not "no action".
+   - **Remaining work:** start it now, automatically, inside the scope already authorized and within any limits the comment states (e.g. no app-code changes → docs/evidence/tests only; never start phases it calls unauthorized). Announce with 🚀 as in step 5, work on the branch named in the thread or a new one, push in steps, and tag the reviewer when delivered. Items only Golden can provide (his working hours, credentials, decisions) go to #approvals as one short checklist with the due date; continue with the rest.
    - **Question:** answer it on the issue.
    - **Revision requested** on a document, plan or approach: revise it.
    - **Authorization to start work** (e.g. "approved, proceed", "implementation authorized", "Phase A5 approved"): start building it.
