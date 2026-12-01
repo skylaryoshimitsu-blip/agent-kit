@@ -132,13 +132,14 @@ prompt_for() {
 launch() {
   local kind="$1" n="$2" ids="$3" text="${4:-}" from="${5:-github}" ts runlog rcfile task
   ts="$(date +%Y%m%d-%H%M%S)"; runlog="$LOG_DIR/run-$NAME-$ts-$n.log"; rcfile="$STATE_DIR/$NAME-$ts.rc"
+  local outbox="$STATE_DIR/$NAME-$ts.outbox.json"
   task="$(prompt_for "$kind" "$n" "$text")"
   (
     cd "$LOCAL_PATH" || { echo 90 > "$rcfile"; exit; }
     git fetch -q origin >/dev/null 2>&1
     "$CLAUDE" -p "$task
 Project profile: $PROFILE (owner type client; reviewer $REVIEWER, Discord ID $REVIEWER_DISCORD_ID).
-Discord: bash $KIT/hooks/discord-post.sh <team|logs|approvals> [--mention $REVIEWER_DISCORD_ID] \"message\".
+Discord: do NOT run discord-post.sh yourself (it is blocked in this run). Wherever the instructions say to post with discord-post.sh, add the message to the outbox file $outbox instead: a JSON array of objects {\"channel\": \"logs\"|\"team\"|\"approvals\", \"mention\": true|false, \"text\": \"...\"} (mention:true pings $REVIEWER, team channel only). Rewrite the whole file each time with every message so far, oldest first. The watcher posts new entries every few minutes while you work, so add each message as soon as it applies (🚀 before starting work, 🔎 decisions as you make them).
 Lessons: bash $KIT/hooks/lessons.sh search \"<error>\".
 You are running headless from Golden's watcher: skip Section 1 step 0 (hooks check). There is no size limit on the work. Post a one-line decision to #logs for every comment you look at, starting with 🔎. If something only Golden can provide blocks you, post it to #approvals and stop.
 No attribution footers: never add \"Generated with Claude Code\", \"Co-Authored-By: Claude\", or session links to commits, PRs, or comments.
@@ -146,6 +147,7 @@ Never approve or merge a pull request, never call the merge API, never print sec
       --append-system-prompt "$(cat "$KIT/CLAUDE.md")" \
       --settings '{"attribution":{"commit":"","pr":""}}' \
       --permission-mode acceptEdits \
+      --add-dir "$STATE_DIR" \
       --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checkout:*),Bash(gh pr comment:*),Bash(gh pr create:*),Bash(gh pr checks:*),Bash(gh run view:*),Bash(gh api:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(npm:*),Bash(npx:*),Bash(pnpm:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(pytest:*),Bash(pip:*),Bash(bash $KIT/hooks/:*),Bash(jq:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*)" \
       --disallowedTools "Bash(gh pr merge:*),Bash(gh pr review:*),Bash(gh api -X PUT:*),Bash(gh api --method PUT:*),Bash(git push --force:*),Bash(git push -f:*),Bash(git push origin main:*)" \
       > "$runlog" 2>&1
@@ -153,7 +155,7 @@ Never approve or merge a pull request, never call the merge API, never print sec
   ) &
   local pid=$!
   st_jq --arg k "$kind" --arg n "$n" --arg ids "$ids" --argjson pid "$pid" --arg log "$runlog" --arg rc "$rcfile" \
-        --arg from "$from" --argjson t "$(date +%s)" '.inflight = {kind: $k, n: $n, ids: $ids, pid: $pid, log: $log, rc: $rc, started: $t, from: $from}'
+        --arg from "$from" --argjson t "$(date +%s)" --arg ob "$outbox" '.inflight = {kind: $k, n: $n, ids: $ids, pid: $pid, log: $log, rc: $rc, started: $t, from: $from, outbox: $ob, posted: 0}'
   st_count runs
   log "started claude for #$n ($kind), pid $pid"
   case "$kind" in
@@ -178,8 +180,32 @@ limit_reset_epoch() {
 # Last meaningful lines of a run log, short enough for one Discord line.
 fail_reason() { grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-300; }
 
+# Post the run's new outbox messages (Claude writes them; the watcher sends them).
+flush_outbox() {
+  local ob posted total i ch men tx
+  ob="$(st_get '.inflight.outbox // empty')"; [ -n "$ob" ] && [ -s "$ob" ] || return 0
+  jq -e 'type == "array"' "$ob" >/dev/null 2>&1 || return 0   # half-written; try next check
+  posted="$(st_get '.inflight.posted // 0')"; total="$(jq length "$ob")"
+  i="$posted"
+  while [ "$i" -lt "$total" ]; do
+    ch="$(jq -r --argjson i "$i" '.[$i].channel // "logs"' "$ob")"
+    men="$(jq -r --argjson i "$i" '.[$i].mention // false' "$ob")"
+    tx="$(jq -r --argjson i "$i" '.[$i].text // ""' "$ob")"
+    if [ -n "$tx" ]; then
+      case "$ch" in
+        team) if [ "$men" = true ]; then team "$tx"; st_count notes; else bash "$KIT/hooks/discord-post.sh" team "$tx" >&2; fi ;;
+        approvals) mine approvals "$tx" ;;
+        *) mine logs "$tx" ;;
+      esac
+    fi
+    i=$((i + 1))
+  done
+  st_jq --argjson p "$total" '.inflight.posted = $p'
+}
+
 finish_inflight() {
   [ "$(st_get '.inflight != null')" = true ] || return 0
+  flush_outbox
   local pid rcfile runlog n kind ids started rc mins from
   from="$(st_get '.inflight.from // "github"')"
   pid="$(st_get .inflight.pid)"; rcfile="$(st_get .inflight.rc)"; runlog="$(st_get .inflight.log)"
@@ -190,6 +216,7 @@ finish_inflight() {
   else
     rc="$(cat "$rcfile")"; rm -f "$rcfile"
   fi
+  local ob; ob="$(st_get '.inflight.outbox // empty')"; [ -n "$ob" ] && rm -f "$ob"
   mins=$(( ( $(date +%s) - started ) / 60 ))
   st_jq '.inflight = null'
   if [ "$rc" = 0 ]; then
@@ -199,6 +226,9 @@ finish_inflight() {
     log "finished #$n ($kind) in ${mins}m"
     if [ "$kind" = report ] || [ "$kind" = report-edit ]; then post_draft
     else mine logs "✅ Finished #$n ($kind) in ${mins}m"; fi
+  elif [ "$rc" = 99 ]; then
+    log "run for #$n stopped before finishing (watcher restarted or computer slept); will retry"
+    mine logs "↩️ Run for #$n was interrupted (watcher restarted or computer slept) — retrying on the next check."
   elif limit_hit "$runlog"; then
     local until epoch
     epoch="$(grep -oE 'limit reached\|[0-9]{10}' "$runlog" | tail -1 | cut -d'|' -f2)"
