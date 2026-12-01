@@ -158,7 +158,20 @@ Never approve or merge a pull request, never call the merge API, never print sec
   esac
 }
 
-limit_hit() { grep -qiE 'usage limit|limit reached|rate limit|hit your limit|limit will reset|resets at' "$1" 2>/dev/null; }
+limit_hit() { grep -qiE 'usage limit|limit reached|rate limit|hit your .*limit|out of usage credits|limit will reset|resets at' "$1" 2>/dev/null; }
+# Reset time from Claude's message, e.g. "resets 5:20am (Asia/Manila)" → epoch (next occurrence).
+limit_reset_epoch() {
+  local t e now; now="$(date +%s)"
+  t="$(grep -oiE 'resets? (at )?[0-9]{1,2}(:[0-9]{2})? ?[ap]m' "$1" | tail -1 | grep -oiE '[0-9]{1,2}(:[0-9]{2})? ?[ap]m' | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
+  [ -n "$t" ] || return 1
+  [[ "$t" == *:* ]] || t="${t%??}:00${t: -2}"
+  e="$(date -j -f '%Y-%m-%d %I:%M%p' "$(date +%Y-%m-%d) $t" +%s 2>/dev/null || date -d "$(date +%Y-%m-%d) $t" +%s 2>/dev/null)" || return 1
+  [ -n "$e" ] || return 1
+  [ "$e" -le "$now" ] && e=$((e + 86400))
+  echo $((e + 120))   # two minutes of slack after the reset
+}
+# Last meaningful lines of a run log, short enough for one Discord line.
+fail_reason() { grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-300; }
 
 finish_inflight() {
   [ "$(st_get '.inflight != null')" = true ] || return 0
@@ -184,20 +197,25 @@ finish_inflight() {
   elif limit_hit "$runlog"; then
     local until epoch
     epoch="$(grep -oE 'limit reached\|[0-9]{10}' "$runlog" | tail -1 | cut -d'|' -f2)"
+    [ -n "$epoch" ] || epoch="$(limit_reset_epoch "$runlog")"
     until="${epoch:-$(( $(date +%s) + 3600 ))}"
     st_jq --argjson u "$until" '.paused_until = $u'
     log "usage limit reached; pausing until $(hm "$until")"
     mine logs "⏸ Claude usage limit reached — pausing until $(hm "$until"), then retrying #$n automatically."
   else
-    local f; f="$(jq -r --arg n "$n" '(.fails[$n] // 0) + 1' "$STATE")"
+    local f why; f="$(jq -r --arg n "$n" '(.fails[$n] // 0) + 1' "$STATE")"
+    why="$(fail_reason "$runlog")"; [ -n "$why" ] || why="no output (exit code $rc)"
     st_jq --arg n "$n" --argjson f "$f" '.fails[$n] = $f'
-    log "run for #$n failed with code $rc (attempt $f)"
+    log "run for #$n failed with code $rc (attempt $f): $why"
     if [ "$f" -ge 3 ]; then
       for id in $ids; do st_add seen "$id"; done
-      [ "$from" = cmd ] && st_jq '.cmds = .cmds[1:]' 
-      mine approvals "❌ Watcher gave up on $REPO #$n after 3 failed runs. Comment \`@claude try again\` there, or handle it in a session. Logs: ~/.agent-kit/watch/logs on your Mac."
+      [ "$from" = cmd ] && st_jq '.cmds = .cmds[1:]'
+      mine approvals "❌ Watcher gave up on $REPO #$n after 3 failed runs.
+Last error: \`$why\`
+To retry, reply here: \`#$n continue where you left off\`. Full log: $runlog"
     else
-      mine logs "⚠️ Run for #$n failed (attempt $f of 3) — retrying on the next check."
+      mine logs "⚠️ Run for #$n failed (attempt $f of 3) — retrying on the next check.
+Error: \`$why\`"
     fi
   fi
 }
@@ -278,7 +296,7 @@ poll_discord() {
     elif [[ "$low" =~ ^skip ]]; then react "$id"; rm -f "$REPORT_DIR/draft.md"; st_jq '.report.draft = "" | .report.shifts = 0'; mine approvals "Skipped — the draft was discarded. The next one will be drafted on schedule."
     elif [[ "$low" =~ ^edit: ]]; then react "$id"; queue_cmd report-edit report "${text#*:}"; mine approvals "Got it — applying your edits, then I'll show you the new draft."
     elif [[ "$low" =~ ^report\ now ]]; then react "$id"; queue_cmd report report ""; mine approvals "Drafting the progress report now."
-    elif [ -n "$n" ]; then react "$id"; queue_cmd discord "$n" "$text"; mine approvals "Got it — working on #$n with your instructions."
+    elif [ -n "$n" ]; then react "$id"; st_jq --arg n "$n" 'del(.fails[$n])'; queue_cmd discord "$n" "$text"; mine approvals "Got it — working on #$n with your instructions."
     else mine approvals "I didn't catch that. Try \`#17 approved\`, \`#17 <instructions>\`, \`send\`, \`edit: <changes>\`, \`skip\`, or \`report now\`."
     fi
   done <<< "$(jq -c --arg o "$OWNER_DISCORD_ID" 'sort_by(.timestamp) | .[] | select(.author.id == $o)' <<<"$msgs")"
@@ -422,6 +440,14 @@ while :; do
     if [ "$(st_get .on_shift)" = true ]; then
       st_jq '.on_shift = false | .report.shifts = ((.report.shifts // 0) + 1)'
       mine logs "🔴 Shift ended — comments seen: $(st_get .shift.comments), Claude runs: $(st_get .shift.runs), notes to $REVIEWER: $(st_get .shift.notes)."
+      open_items="$(jq -r '
+        [ (if .inflight then "• still running: #\(.inflight.n) (\(.inflight.kind)) — will finish off shift" else empty end),
+          (.fails // {} | to_entries[] | select(.value >= 3) | "• gave up: #\(.key) — reply `#\(.key) continue where you left off` to retry"),
+          (.fails // {} | to_entries[] | select(.value < 3) | "• failed \(.value)x, will retry next shift: #\(.key)"),
+          (if (.paused_until // 0) > now then "• paused for the Claude usage limit" else empty end),
+          (.cmds // [] | .[] | "• queued from Discord: \(.type) \(if .n != "" and .type != "report" then "#\(.n)" else "" end)") ] | join("\n")' "$STATE")"
+      [ -n "$open_items" ] && mine approvals "🟡 Unfinished at shift end ($REPO):
+$open_items"
       status "😴 Watcher off shift — $REPO · resumes at the next shift ($HOURS local, days $DAYS)"
       if [ "$REPORT_EVERY_SHIFTS" -gt 0 ] && [ "$(st_get .report.shifts)" -ge "$REPORT_EVERY_SHIFTS" ] && [ "$(st_get .report.draft)" != ready ]; then
         queue_cmd report report ""
