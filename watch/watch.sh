@@ -456,8 +456,18 @@ status_line() {
   status "🟢 Watcher online — $REPO · last check $now · open PRs: ${OPEN_PRS:-?} · issues watched: ${WATCHED_ISSUES:-?} · working on: $running · waiting: ${QUEUED:-0}$extra"
 }
 
+# When a usage-limit pause has ended, say so once (in #logs, so the mirror sees it too).
+resume_if_due() {
+  local p; p="$(st_get '.paused_until // 0')"
+  [ "$p" -gt 0 ] && [ "$(date +%s)" -ge "$p" ] || return 0
+  st_jq '.paused_until = 0'
+  log "usage-limit pause over; resuming"
+  mine logs "▶️ Resumed — the Claude usage limit has reset; picking up where it left off."
+}
+
 log "watcher '$NAME' started for $REPO (hours $HOURS, days $DAYS, every ${INTERVAL}s)"
 while :; do
+  resume_if_due
   if in_hours; then
     command -v caffeinate >/dev/null && { caffeinate -i -t $((INTERVAL + 60)) >/dev/null 2>&1 & }
     if [ "$(st_get .on_shift)" != true ]; then
