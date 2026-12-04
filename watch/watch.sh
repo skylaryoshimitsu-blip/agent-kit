@@ -13,7 +13,8 @@
 # Discord replies (needs DISCORD_BOT_TOKEN + DISCORD_APPROVALS_CHANNEL_ID + OWNER_DISCORD_ID):
 #   in your #approvals channel —  "#17 approved", "#17 <instructions>", or reply to a watcher
 #   message mentioning #17 · "send" / "edit: <changes>" / "skip" for a progress-report draft
-#   · "report now" to draft one immediately. Only your own messages are read.
+#   · "report now" to draft one immediately, or "report now from <start> to <end>" for a set
+#   period. Only your own messages are read.
 # Progress reports: drafted after every REPORT_EVERY_SHIFTS-th shift, shown to you in #approvals,
 #   posted to DISCORD_EOD_WEBHOOK only when you reply "send".
 #
@@ -121,7 +122,7 @@ prompt_for() {
   local kind="$1" n="$2" text="${3:-}"
   case "$kind" in
     discord)  echo "Golden replied on Discord about #$n in $REPO: \"$text\". Read #$n with gh (PR or issue). If this approves a plan posted there (a comment starting 'Plan (waiting for Golden's approval)'), implement that plan with any changes he gave. Otherwise treat his message as the instruction for #$n and carry it out, following the agent-kit rules." ;;
-    report)   echo "Write the next progress report by following $KIT/.claude/commands/progress-report.md. Previous report: $REPORT_DIR/last.md. Save the draft to $REPORT_DIR/draft.md. Do not post it anywhere." ;;
+    report)   echo "Write the next progress report by following $KIT/.claude/commands/progress-report.md. Previous report: $REPORT_DIR/last.md. Save the draft to $REPORT_DIR/draft.md. Do not post it anywhere.$( [ -n "$text" ] && printf ' Golden set the reporting period: "%s". Use exactly that window instead of the default (start and end as he wrote them; times without a zone are in the previous report'"'"'s time zone), gather facts only from inside it, and show it as the report'"'"'s period.' "$text")" ;;
     report-edit) echo "Golden asked for changes to the progress-report draft at $REPORT_DIR/draft.md: \"$text\". Apply exactly those changes, keep everything else and the format unchanged, and save the file in place. Do not post it anywhere." ;;
     feedback) echo "Address @$REVIEWER's new feedback on PR #$n in $REPO by following $KIT/.claude/commands/address-feedback.md. Check out the PR branch first with \`gh pr checkout $n\`." ;;
     issue)    echo "Address @$REVIEWER's new comment(s) on issue #$n in $REPO by following $KIT/.claude/commands/address-issue.md." ;;
@@ -330,9 +331,12 @@ poll_discord() {
     if [[ "$low" =~ ^(send|send it|send report|post it)[.!]*$ ]]; then react "$id"; send_report
     elif [[ "$low" =~ ^skip ]]; then react "$id"; rm -f "$REPORT_DIR/draft.md"; st_jq '.report.draft = "" | .report.shifts = 0'; mine approvals "Skipped — the draft was discarded. The next one will be drafted on schedule."
     elif [[ "$low" =~ ^edit: ]]; then react "$id"; queue_cmd report-edit report "${text#*:}"; mine approvals "Got it — applying your edits, then I'll show you the new draft."
-    elif [[ "$low" =~ ^report\ now ]]; then react "$id"; queue_cmd report report ""; mine approvals "Drafting the progress report now."
+    elif [[ "$low" =~ ^report\ now ]]; then
+      react "$id"; local per; per="$(printf '%s' "$text" | sed -E 's/^[[:space:]]*[Rr][Ee][Pp][Oo][Rr][Tt][[:space:]]+[Nn][Oo][Ww]//' | sed -E 's/^[[:space:]:,-]+|[[:space:]]+$//g')"
+      queue_cmd report report "$per"
+      if [ -n "$per" ]; then mine approvals "Drafting the progress report for: $per"; else mine approvals "Drafting the progress report now."; fi
     elif [ -n "$n" ]; then react "$id"; st_jq --arg n "$n" 'del(.fails[$n])'; queue_cmd discord "$n" "$text"; mine approvals "Got it — working on #$n with your instructions."
-    else mine approvals "I didn't catch that. Try \`#17 approved\`, \`#17 <instructions>\`, \`send\`, \`edit: <changes>\`, \`skip\`, or \`report now\`."
+    else mine approvals "I didn't catch that. Try \`#17 approved\`, \`#17 <instructions>\`, \`send\`, \`edit: <changes>\`, \`skip\`, \`report now\`, or \`report now from <start> to <end>\`."
     fi
   done <<< "$(jq -c --arg o "$OWNER_DISCORD_ID" 'sort_by(.timestamp) | .[] | select(.author.id == $o)' <<<"$msgs")"
 }

@@ -5,7 +5,7 @@ description: Draft the next 48-hour progress report in the same format as the pr
 Draft the next progress report. Paths are given in the task (previous report = `last.md`, output = `draft.md`).
 
 1. **Read the previous report** in full. It defines the format: title line, number, reporting period, issue, previous-report line, status key, the numbered sections and their order, table layouts, wording style, and the closing security confirmation. Copy that structure exactly.
-2. **Number and period:** the number is the previous number + 1. The period starts at the previous report's end time and ends now. Use the same time zone and date format as the previous report (e.g. "28 November 2026, 09:30, Philippine Standard Time (UTC+8)"). "Previous report" points to the previous number and the time it was posted.
+2. **Number and period:** the number is the previous number + 1. The period starts at the previous report's end time and ends now, unless the task gives a period set by Golden: then use exactly that window. Use the same time zone and date format as the previous report (e.g. "28 November 2026, 09:30, Philippine Standard Time (UTC+8)"). "Previous report" points to the previous number and the time it was posted.
 3. **Gather facts for the period only,** from GitHub with `gh`. Never invent anything.
    - PRs merged, opened or updated in the period (`gh pr list --state all --search "updated:>=<start date>"`), with merge times in the report's time zone, and who merged them.
    - Review rounds and corrections addressed (PR comments and reviews).
