@@ -62,3 +62,9 @@ New entries arrive only through a PR that Golden merges.
 - **Root cause:** Free-plan limit on active projects across the owner's organizations.
 - **Fix:** Don't pause or upgrade anything without approval. Ask the owner for the project's backup download (dashboard) and load the plain SQL dump into a throwaway local Postgres; run aggregate SELECTs only, then delete the copy. In cloud containers use a short owner-only dir like /tmp/<name> (socket path max 107 bytes; the postgres user can't read the scratchpad).
 - **Source:** content-studio /feature (2026-11-29)
+
+### L-013 · verify.sh placeholder scan false-positives on tus-js-client's bundled UUID generator
+- **Symptom:** verify.sh reports "placeholder values shipped: xxxxxxxx" against a production/preview bundle even though no real placeholder (API key, URL, TODO) was shipped.
+- **Root cause:** tus-js-client (resumable upload library) generates UUIDs client-side with the classic RFC4122 template literal `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`, which gets minified into the production JS bundle. The placeholder regex matches `xxxxxxxx` without distinguishing it from a real unfilled placeholder.
+- **Fix:** Before treating this flag as a real issue, fetch the built JS bundle and grep around the match (e.g. `curl -s <bundle-url> | grep -o '.\{30\}xxxxxxxx.\{30\}'`). If the surrounding code is a UUID template literal (often assigned in a function like `function uuid(){ return \`xxxxxxxx-...\`...}`), it is this known false positive, not a shipped secret or TODO — note it in the verification proof and move on instead of chasing a fix.
+- **Source:** content-studio /feature (2026-12-04)
