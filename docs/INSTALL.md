@@ -122,6 +122,17 @@ In #approvals you can then write: `#17 approved`, `#17 <instructions>` (or reply
 message about #17), `send` / `edit: <changes>` / `skip` for a report draft, or `report now`.
 The watcher reacts ✅ when it has picked up your message. Only your messages are read.
 
+**Several watchers sharing #approvals.** Each watcher checks that `#17` exists in its own repo
+before acting. The one that has it reacts ✅ and replies "Got it — working on #17 in <repo>";
+the others post one line in #logs saying they left it for another watcher. If no watcher's repo
+has that number, you see that line from each of them, so a message never goes nowhere silently.
+If GitHub can't be reached, the watcher says so in #approvals instead of guessing.
+
+**Usage limits.** When Claude reports its usage limit, the watcher pauses until the reset time
+in the message (counted from when Claude printed it) and then retries. If the reset has already
+passed, it retries straight away. If Claude prints the limit message but never exits, the
+watcher stops that run after `LIMIT_HANG_SECS` (default 300) of silence and pauses the same way.
+
 One-time setup on the Mac (Terminal):
 1. Install tools: `brew install gh jq` and `npm install -g @anthropic-ai/claude-code`.
    Log in: `gh auth login` and `claude` (then exit).

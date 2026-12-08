@@ -45,6 +45,7 @@ ISSUES="${ISSUES:-}"                    # issue numbers always watched, e.g. "2"
 DISCORD_APPROVALS_CHANNEL_ID="${DISCORD_APPROVALS_CHANNEL_ID:-}"
 OWNER_DISCORD_ID="${OWNER_DISCORD_ID:-}"
 REPORT_EVERY_SHIFTS="${REPORT_EVERY_SHIFTS:-0}"   # 0 = no progress reports
+LIMIT_HANG_SECS="${LIMIT_HANG_SECS:-300}"         # stop a run stuck after a usage-limit message
 REPORT_DIR="${REPORT_DIR:-$HOME_DIR/reports/$NAME}"
 DISCORD_API="${DISCORD_API:-https://discord.com/api/v10}"
 PROFILE="${PROFILE:-$HOME_DIR/profiles/$NAME.yaml}"
@@ -59,6 +60,8 @@ team() { bash "$KIT/hooks/discord-post.sh" team --mention "$REVIEWER_DISCORD_ID"
 mine() { bash "$KIT/hooks/discord-post.sh" "$1" "$2" >&2; }
 short() { printf '%s' "$1" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g' | cut -c1-80; }
 hm() { date -r "$1" '+%-I:%M %p' 2>/dev/null || date -d "@$1" '+%-I:%M %p'; }
+ymd() { date -r "$1" '+%Y-%m-%d' 2>/dev/null || date -d "@$1" '+%Y-%m-%d'; }
+when() { if [ "$(ymd "$1")" = "$(date +%Y-%m-%d)" ]; then hm "$1"; else echo "$(hm "$1") tomorrow"; fi; }
 
 # --- working hours -------------------------------------------------------
 in_hours() {
@@ -167,16 +170,22 @@ Never approve or merge a pull request, never call the merge API, never print sec
 }
 
 limit_hit() { grep -qiE 'usage limit|limit reached|rate limit|hit your .*limit|out of usage credits|limit will reset|resets at' "$1" 2>/dev/null; }
-# Reset time from Claude's message, e.g. "resets 5:20am (Asia/Manila)" → epoch (next occurrence).
+# Reset time from Claude's message, e.g. "resets 5:20am (Asia/Manila)" → epoch: the first
+# occurrence after the message was written (the run log's last change), not after now. A
+# reset that has already passed by the time the watcher reads it means "retry now".
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 limit_reset_epoch() {
-  local t e now; now="$(date +%s)"
+  local t e now ref; now="$(date +%s)"
+  ref="$(mtime "$1")"; [ -n "$ref" ] || ref="$now"
   t="$(grep -oiE 'resets? (at )?[0-9]{1,2}(:[0-9]{2})? ?[ap]m' "$1" | tail -1 | grep -oiE '[0-9]{1,2}(:[0-9]{2})? ?[ap]m' | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
   [ -n "$t" ] || return 1
   [[ "$t" == *:* ]] || t="${t%??}:00${t: -2}"
   e="$(date -j -f '%Y-%m-%d %I:%M%p' "$(date +%Y-%m-%d) $t" +%s 2>/dev/null || date -d "$(date +%Y-%m-%d) $t" +%s 2>/dev/null)" || return 1
   [ -n "$e" ] || return 1
-  [ "$e" -le "$now" ] && e=$((e + 86400))
-  echo $((e + 120))   # two minutes of slack after the reset
+  # "today" is the watcher's today; move it to the first occurrence after the message.
+  while [ "$e" -le "$ref" ]; do e=$((e + 86400)); done
+  while [ $((e - 86400)) -gt "$ref" ]; do e=$((e - 86400)); done
+  echo $((e + 120))   # two minutes of slack after the reset (may be in the past: retry now)
 }
 # Last meaningful lines of a run log, short enough for one Discord line.
 fail_reason() { grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-300; }
@@ -212,7 +221,20 @@ finish_inflight() {
   pid="$(st_get .inflight.pid)"; rcfile="$(st_get .inflight.rc)"; runlog="$(st_get .inflight.log)"
   n="$(st_get .inflight.n)"; kind="$(st_get .inflight.kind)"; ids="$(st_get .inflight.ids)"; started="$(st_get .inflight.started)"
   if [ ! -f "$rcfile" ]; then
-    kill -0 "$pid" 2>/dev/null && return 1     # still running
+    if kill -0 "$pid" 2>/dev/null; then
+      # Claude sometimes prints its usage-limit message and then never exits, which would
+      # hold the queue forever. If the log shows the limit and hasn't changed for
+      # LIMIT_HANG_SECS, stop Claude; its wrapper then records the exit code and the
+      # normal pause-and-retry below takes over on the next check.
+      local quiet; quiet=$(( $(date +%s) - $(mtime "$runlog" || date +%s) ))
+      if limit_hit "$runlog" && [ "$quiet" -ge "$LIMIT_HANG_SECS" ] && ! st_has limit_stopped "$pid"; then
+        st_add limit_stopped "$pid"
+        pkill -TERM -P "$pid" 2>/dev/null || true
+        log "run for #$n hit the usage limit and stopped responding; stopped it (pause and retry follow)"
+        mine logs "⏹ Run for #$n hit the Claude usage limit and stopped responding — stopped it; pausing and retrying automatically."
+      fi
+      return 1                                 # still running (or stopping)
+    fi
     rc=99                                      # died without an exit code (e.g. Mac restarted)
   else
     rc="$(cat "$rcfile")"; rm -f "$rcfile"
@@ -235,9 +257,15 @@ finish_inflight() {
     epoch="$(grep -oE 'limit reached\|[0-9]{10}' "$runlog" | tail -1 | cut -d'|' -f2)"
     [ -n "$epoch" ] || epoch="$(limit_reset_epoch "$runlog")"
     until="${epoch:-$(( $(date +%s) + 3600 ))}"
-    st_jq --argjson u "$until" '.paused_until = $u'
-    log "usage limit reached; pausing until $(hm "$until")"
-    mine logs "⏸ Claude usage limit reached — pausing until $(hm "$until"), then retrying #$n automatically."
+    if [ "$until" -le "$(date +%s)" ]; then
+      st_jq '.paused_until = 0'
+      log "usage limit was hit but has already reset; retrying #$n now"
+      mine logs "↩️ Claude hit its usage limit on #$n, but the limit has already reset — retrying now."
+    else
+      st_jq --argjson u "$until" '.paused_until = $u'
+      log "usage limit reached; pausing until $(when "$until")"
+      mine logs "⏸ Claude usage limit reached — pausing until $(when "$until"), then retrying #$n automatically."
+    fi
   else
     local f why; f="$(jq -r --arg n "$n" '(.fails[$n] // 0) + 1' "$STATE")"
     why="$(fail_reason "$runlog")"; [ -n "$why" ] || why="no output (exit code $rc)"
@@ -335,10 +363,28 @@ poll_discord() {
       react "$id"; local per; per="$(printf '%s' "$text" | sed -E 's/^[[:space:]]*[Rr][Ee][Pp][Oo][Rr][Tt][[:space:]]+[Nn][Oo][Ww]//' | sed -E 's/^[[:space:]:,-]+|[[:space:]]+$//g')"
       queue_cmd report report "$per"
       if [ -n "$per" ]; then mine approvals "Drafting the progress report for: $per"; else mine approvals "Drafting the progress report now."; fi
-    elif [ -n "$n" ]; then react "$id"; st_jq --arg n "$n" 'del(.fails[$n])'; queue_cmd discord "$n" "$text"; mine approvals "Got it — working on #$n with your instructions."
+    elif [ -n "$n" ]; then
+      # Several watchers can share #approvals. Only the one whose repo has #n acts and
+      # replies; the others say in #logs that they left it, so nothing happens silently.
+      case "$(owns "$n")" in
+        yes) react "$id"; st_jq --arg n "$n" 'del(.fails[$n])'; queue_cmd discord "$n" "$text"
+             mine approvals "Got it — working on #$n in ${REPO#*/} with your instructions." ;;
+        no)  log "discord: #$n is not in $REPO; left it for another watcher"
+             mine logs "↪️ #$n isn't in ${REPO#*/} — left it for the watcher whose repo has it." ;;
+        *)   log "discord: could not check #$n in $REPO (GitHub unreachable); not acted on"
+             mine approvals "Couldn't reach GitHub to check whether #$n is in ${REPO#*/}, so I didn't act on it. Send it again in a few minutes." ;;
+      esac
     else mine approvals "I didn't catch that. Try \`#17 approved\`, \`#17 <instructions>\`, \`send\`, \`edit: <changes>\`, \`skip\`, \`report now\`, or \`report now from <start> to <end>\`."
     fi
   done <<< "$(jq -c --arg o "$OWNER_DISCORD_ID" 'sort_by(.timestamp) | .[] | select(.author.id == $o)' <<<"$msgs")"
+}
+
+# Does #n (PR or issue) exist in this watcher's repo? Prints yes, no, or unknown.
+owns() {
+  local out
+  if out="$($GH api "repos/$REPO/issues/$1" --jq .number 2>&1)"; then echo yes
+  elif printf '%s' "$out" | grep -qiE 'not found|HTTP 404|HTTP 410'; then echo no
+  else echo unknown; fi
 }
 
 # Run the first queued command (Discord instructions, reports) — they go before GitHub work.
