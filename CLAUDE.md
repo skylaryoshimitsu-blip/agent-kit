@@ -85,6 +85,10 @@ A task is not done until all applicable checks pass and the proof is posted:
 If any check cannot be completed, the task stays open and the report says so.
 Never report a feature as done based on the code alone.
 
+**Keep the evidence as you go** (`lessons/playbooks/evidence-pack.md`): every verification run
+saves its screenshots, logs and a `manifest.md` to `.agent/evidence/<short sha>/`. When a
+reviewer asks for evidence, zip that folder; don't rebuild it.
+
 ## 7. Known failure patterns — check these every time
 
 - Placeholder values (e.g. `YOUR_SUPABASE_URL`, `xxx`, `TODO`) shipped in code or config.
@@ -112,6 +116,15 @@ Never report a feature as done based on the code alone.
   Never approve or merge; `team.merges` says who does.
 - `/pair` mode: stay inside the assigned scope, keep PRs small, no surprise refactors,
   and leave review comments rather than rewriting a teammate's code.
+- **Replying to a reviewer or supervisor:**
+  - Answer only what was asked, in the order asked. One short line per item. Keep the whole
+    reply under 10 lines unless they ask for detail.
+  - Don't add work, files or deliverables nobody asked for. Doing more than asked raises what
+    they expect next time.
+  - Never state a fact you haven't checked (e.g. "there are no CI runs"). Check it first, or
+    say you haven't checked.
+  - If a request will take more than an hour, or falls outside the approved scope, don't start
+    it. Reply with a time estimate and post a gate request in #approvals for Golden first.
 
 ## 9. Secrets
 
