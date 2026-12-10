@@ -366,9 +366,11 @@ poll_discord() {
     elif [ -n "$n" ]; then
       # Several watchers can share #approvals. Only the one whose repo has #n acts and
       # replies; the others say in #logs that they left it, so nothing happens silently.
-      case "$(owns "$n")" in
+      case "$(owns "$n" "$text")" in
         yes) react "$id"; st_jq --arg n "$n" 'del(.fails[$n])'; queue_cmd discord "$n" "$text"
              mine approvals "Got it — working on #$n in ${REPO#*/} with your instructions." ;;
+        closed) log "discord: #$n is closed in $REPO; ignored (name the repo to act on it)"
+             mine logs "↪️ #$n is closed in ${REPO#*/}, so I ignored it. To work on it anyway, include \`${REPO#*/}\` in the message." ;;
         no)  log "discord: #$n is not in $REPO; left it for another watcher"
              mine logs "↪️ #$n isn't in ${REPO#*/} — left it for the watcher whose repo has it." ;;
         *)   log "discord: could not check #$n in $REPO (GitHub unreachable); not acted on"
@@ -379,10 +381,13 @@ poll_discord() {
   done <<< "$(jq -c --arg o "$OWNER_DISCORD_ID" 'sort_by(.timestamp) | .[] | select(.author.id == $o)' <<<"$msgs")"
 }
 
-# Does #n (PR or issue) exist in this watcher's repo? Prints yes, no, or unknown.
+# Is #n (PR or issue) open in this watcher's repo? Prints yes, closed, no, or unknown.
+# A closed one counts only when the message names this repo, so two watchers whose repos
+# both have a #n don't both act on it.
 owns() {
   local out
-  if out="$($GH api "repos/$REPO/issues/$1" --jq .number 2>&1)"; then echo yes
+  if out="$($GH api "repos/$REPO/issues/$1" --jq .state 2>&1)"; then
+    if [ "$out" = open ] || printf '%s' "${2:-}" | grep -qiF "${REPO#*/}"; then echo yes; else echo closed; fi
   elif printf '%s' "$out" | grep -qiE 'not found|HTTP 404|HTTP 410'; then echo no
   else echo unknown; fi
 }
