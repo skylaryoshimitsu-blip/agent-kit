@@ -27,11 +27,11 @@ New entries arrive only through a PR that Golden merges.
 - **Fix:** When creating the owner account during setup, confirm the email (admin API update with email_confirm: true) or create the user directly as confirmed instead of only inviting. Verification of the auth step must include one real magic-link request for the owner's email, not only test users created with email_confirm.
 - **Source:** content-studio /fix (2026-11-27)
 
-### L-006 · verify.sh flags a UUID template inside a bundled library as a placeholder
-- **Symptom:** verify.sh reports "placeholder values shipped: xxxxxxxx" on a page whose own code and config have no placeholders.
-- **Root cause:** The placeholder scan includes the built JS bundle, and libraries such as tus-js-client contain the UUID v4 template string 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.
-- **Fix:** Check where the match is before treating it as a failure (curl the bundle and grep with context). If it is the UUID template in vendor code, record it as a false positive in the verification post. Consider narrowing the pattern so 'xxxxxxxx-xxxx-4xxx' is ignored.
-- **Source:** content-studio /feature (2026-11-27)
+### L-006 · verify.sh flags a bundled library's UUID template as a placeholder (merged L-013)
+- **Symptom:** verify.sh reports "placeholder values shipped: xxxxxxxx" against a preview or production bundle whose own code and config contain no placeholder — no unfilled API key, URL or TODO.
+- **Root cause:** The placeholder scan includes the built JS bundle, and libraries such as tus-js-client generate UUIDs client-side from the classic RFC4122 template literal `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`, which survives minification. The regex matches `xxxxxxxx` without distinguishing it from a real unfilled placeholder.
+- **Fix:** Before treating the flag as a real issue, fetch the built bundle and read the match in context (`curl -s <bundle-url> | grep -o '.\{30\}xxxxxxxx.\{30\}'`). If the surrounding code is a UUID template literal (often inside a function like `function uuid(){ return \`xxxxxxxx-...\` }`), it is this known false positive, not a shipped secret or TODO: record it as such in the verification proof and move on rather than chasing a fix. Consider narrowing the pattern so `xxxxxxxx-xxxx-4xxx` is ignored.
+- **Source:** content-studio /feature (2026-11-27; merged L-013, 2026-12-04)
 
 ### L-007 · Scheduling UI with a workspace time zone must show "now" in that zone
 - **Symptom:** A user in one time zone (e.g. Manila) scheduling in a workspace set to another (e.g. New York) cannot drag posts to "yesterday" or enter a time, and only sees "That time is in the past".
@@ -62,12 +62,6 @@ New entries arrive only through a PR that Golden merges.
 - **Root cause:** Free-plan limit on active projects across the owner's organizations.
 - **Fix:** Don't pause or upgrade anything without approval. Ask the owner for the project's backup download (dashboard) and load the plain SQL dump into a throwaway local Postgres; run aggregate SELECTs only, then delete the copy. In cloud containers use a short owner-only dir like /tmp/<name> (socket path max 107 bytes; the postgres user can't read the scratchpad).
 - **Source:** content-studio /feature (2026-11-29)
-
-### L-013 · verify.sh placeholder scan false-positives on tus-js-client's bundled UUID generator
-- **Symptom:** verify.sh reports "placeholder values shipped: xxxxxxxx" against a production/preview bundle even though no real placeholder (API key, URL, TODO) was shipped.
-- **Root cause:** tus-js-client (resumable upload library) generates UUIDs client-side with the classic RFC4122 template literal `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`, which gets minified into the production JS bundle. The placeholder regex matches `xxxxxxxx` without distinguishing it from a real unfilled placeholder.
-- **Fix:** Before treating this flag as a real issue, fetch the built JS bundle and grep around the match (e.g. `curl -s <bundle-url> | grep -o '.\{30\}xxxxxxxx.\{30\}'`). If the surrounding code is a UUID template literal (often assigned in a function like `function uuid(){ return \`xxxxxxxx-...\`...}`), it is this known false positive, not a shipped secret or TODO — note it in the verification proof and move on instead of chasing a fix.
-- **Source:** content-studio /feature (2026-12-04)
 
 ### L-015 · Confirm Vercel preview SSO protection via the project API; never probe for a bypass secret yourself
 - **Symptom:** Every PR this session needed a human (Golden) to visually check the Vercel preview before merge, because curl/verify.sh/Playwright got redirected to a Vercel login page instead of the app.
