@@ -42,14 +42,38 @@ import re, sys, pathlib
 d, q = pathlib.Path(sys.argv[1]), sys.argv[2].lower()
 stop = {"the","and","with","that","this","from","when","then","into","have","does","not","for","are","was"}
 words = {w for w in re.findall(r"[a-z0-9_.-]{3,}", q) if w not in stop}
+
+def score(text, heading):
+    t, h = text.lower(), heading.lower()
+    return sum(3 if w in h else 1 for w in words if w in t)
+
 entries = []
-for f in sorted(d.glob("*.md")) + sorted((d / "playbooks").glob("*.md")):
+# Lessons: one entry per "### L-NNN" block, printed in full.
+for f in sorted(d.glob("*.md")):
     for block in re.split(r"(?m)^(?=### L-\d+)", f.read_text()):
         if block.startswith("### L-"):
-            text = block.lower()
-            score = sum(3 if w in text.split("\n")[0] else 1 for w in words if w in text)
-            if score:
-                entries.append((score, block.strip()))
+            s = score(block, block.split("\n")[0])
+            if s:
+                entries.append((s, block.strip()))
+# Playbooks: a procedure, not a lesson, so it has no "### L-NNN" heading to split on and the
+# whole file is too long to print. One entry per file, shown as a pointer to open.
+for f in sorted((d / "playbooks").glob("*.md")):
+    if f.name == "README.md":
+        continue
+    text = f.read_text()
+    title = next((l[2:].strip() for l in text.splitlines() if l.startswith("# ")), f.stem)
+    body = []
+    for l in text.splitlines():                       # first real paragraph, unwrapped
+        if l.startswith("#") or (not l.strip() and not body):
+            continue
+        if not l.strip():
+            break
+        body.append(l.strip())
+    body = " ".join(body)
+    body = body[:157].rsplit(" ", 1)[0] + "..." if len(body) > 160 else body
+    s = score(text, title)
+    if s:
+        entries.append((s, f"### Playbook \u00b7 {title}\n- {body}\n- **Open:** lessons/playbooks/{f.name}"))
 entries.sort(key=lambda e: -e[0])
 if not entries:
     print("No matching lessons. Debug from scratch; if you solve it, propose a lesson at /report.")
