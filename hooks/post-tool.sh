@@ -25,8 +25,9 @@ br="$(branch_name)"
 if printf '%s' "$cmd" | grep -qE 'git( -C [^ ]+)?( -c [^ ]+)* commit' \
    && [ -n "$cur_head" ] && [ "$cur_head" != "$prev_head" ]; then
   subj="$(git -C "$PROJECT_DIR" log -1 --format=%s 2>/dev/null)"
-  log_event "commit" "$sid" "$(jq -cn --arg sha "$cur_head" --arg b "$br" --arg s "$subj" '{sha:$sha, branch:$b, subject:$s}')"
+  log_event "commit" "$sid" "$(jq -cn --arg sha "$cur_head" --arg b "$br" --arg s "$subj" --arg repo "$repo" '{sha:$sha, branch:$b, subject:$s, repo:$repo}')"
   post logs "📝 Committed \`$cur_head\` on \`$br\` — $subj"
+  "$HOOK_DIR/koliseum-post.sh" update "$sid" >/dev/null 2>&1 || true
 fi
 [ -n "$cur_head" ] && state_set "$sid" head "$cur_head"
 
@@ -41,11 +42,13 @@ if printf '%s' "$cmd" | grep -qE 'git( -C [^ ]+)?( -c [^ ]+)* push'; then
   if [ -n "$pline" ]; then
     rb="$(printf '%s' "$pline" | sed -E 's/.*-> *([^ ]+).*/\1/')"
     sha="$(git -C "$PROJECT_DIR" rev-parse --short "$rb" 2>/dev/null || echo "$cur_head")"
-    log_event "push" "$sid" "$(jq -cn --arg sha "$sha" --arg b "$rb" '{sha:$sha, branch:$b}')"
+    log_event "push" "$sid" "$(jq -cn --arg sha "$sha" --arg b "$rb" --arg repo "$repo" '{sha:$sha, branch:$b, repo:$repo}')"
     post logs "⬆️ Pushed \`$sha\` to \`$rb\` (\`$repo\`)"
+    "$HOOK_DIR/koliseum-post.sh" update "$sid" >/dev/null 2>&1 || true
   elif [ -n "$cur_up" ] && [ "$cur_up" != "$prev_up" ]; then
-    log_event "push" "$sid" "$(jq -cn --arg sha "$cur_up" --arg b "$br" '{sha:$sha, branch:$b}')"
+    log_event "push" "$sid" "$(jq -cn --arg sha "$cur_up" --arg b "$br" --arg repo "$repo" '{sha:$sha, branch:$b, repo:$repo}')"
     post logs "⬆️ Pushed \`$cur_up\` to \`$br\` (\`$repo\`)"
+    "$HOOK_DIR/koliseum-post.sh" update "$sid" >/dev/null 2>&1 || true
   elif printf '%s' "$out" | grep -qE 'rejected|error: failed to push|denied|Authentication failed|could not read|returned error: 4[0-9][0-9]'; then
     post logs "❌ Push failed (\`$repo\`):
 \`\`\`
@@ -59,8 +62,9 @@ fi
 if printf '%s' "$cmd" | grep -qE 'gh pr create'; then
   url="$(printf '%s' "$out" | grep -oE 'https://github\.com/[^ ]+/pull/[0-9]+' | tail -1)"
   if [ -n "$url" ]; then
-    log_event "pr_opened" "$sid" "$(jq -cn --arg u "$url" '{url:$u}')"
+    log_event "pr_opened" "$sid" "$(jq -cn --arg u "$url" --arg repo "$repo" '{url:$u, repo:$repo}')"
     post logs "🔀 PR opened: $url"
+    "$HOOK_DIR/koliseum-post.sh" update "$sid" >/dev/null 2>&1 || true
   fi
 fi
 exit 0

@@ -51,6 +51,10 @@ announce_if_needed() {
   local br="$(state_get "$sid" start_branch)"
   post logs "🟢 **Session started** — \`$(repo_name)\` on \`${br:-$(branch_name)}\`
 ${started:-$(now_human)}"
+  # Open the run in Koliseum at the first real action, so background helper
+  # sessions that never use a tool never create an empty run. No-op if the
+  # Koliseum ingest secret isn't set.
+  "$HOOK_DIR/koliseum-post.sh" open "$sid" >/dev/null 2>&1 || true
 }
 
 # Append one event to the local session log (feeds the step 4 reports).
