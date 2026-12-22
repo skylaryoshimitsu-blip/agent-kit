@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# Records this agent-kit session as a run in Koliseum (Phase 2: logging).
+# Records this agent-kit session as runs in Koliseum: one run per repo it works in.
 #
-# Called by the hooks when a session starts work, commits/pushes/opens a PR,
-# and ends. Each session+repo is one run; the ingest function upserts on
-# (session, repo), so repeated posts update one row.
+# Called by the hooks when a session starts work, on each message and finished
+# turn, on commits/pushes/PRs, and at the end. The ingest function upserts on
+# (session, repo), so repeated posts update the same rows.
 #
 # Contract, like discord-post.sh: this NEVER fails a session. It is a silent
 # no-op unless KOLISEUM_INGEST_SECRET is set, and every error is swallowed.
 #
 # Usage: koliseum-post.sh <open|update|close> <session_id> [status]
-#   status is used only by close (succeeded|failed|cancelled; default succeeded).
+#   open    this project's run only
+#   update  this project's run, plus any other repo the session has worked in
+#           since its runs last closed (finished ones are left alone)
+#   close   the same runs, with a status (succeeded|failed|cancelled) and summary:
+#           the one saved by koliseum-finish.sh, else one built from the log
 #
 # Config (set in the Claude Code environment, once, for every project):
 #   KOLISEUM_INGEST_SECRET  required — the shared secret the function checks.
@@ -25,49 +29,72 @@ status="${3:-}"
 [ -n "$action" ] && [ -n "$sid" ] || exit 0
 
 url="${KOLISEUM_INGEST_URL:-https://zhdkftiljrajirtqcshi.supabase.co/functions/v1/agent-ingest}"
+main_repo="$(repo_name)"
+result="$(state_get "$sid" result)"
+printf '%s' "$result" | jq -e . >/dev/null 2>&1 || result='{}'
 
-repo="$(repo_name)"
-branch="$(branch_name)"
-head="$(head_sha)"
-
-# Counts and PR links come from the local session log, scoped to this session
-# and repo. A session that touches two repos produces two runs, each with its
-# own counts (commit/push/pr events carry their repo). Older events without a
-# repo field are attributed to the current repo so nothing is lost.
-commits=0
-pushes=0
-prs='[]'
+# This session's commits, pushes and PRs. Events without a repo field are older
+# ones, attributed to this project.
+work='[]'
 if [ -f "$SESSION_LOG" ]; then
-  commits="$(jq -s --arg s "$sid" --arg r "$repo" \
-    '[.[] | select(.type=="commit" and .session==$s and ((.repo // $r)==$r))] | length' \
-    "$SESSION_LOG" 2>/dev/null || echo 0)"
-  pushes="$(jq -s --arg s "$sid" --arg r "$repo" \
-    '[.[] | select(.type=="push" and .session==$s and ((.repo // $r)==$r))] | length' \
-    "$SESSION_LOG" 2>/dev/null || echo 0)"
-  prs="$(jq -cs --arg s "$sid" --arg r "$repo" \
-    '[.[] | select(.type=="pr_opened" and .session==$s and ((.repo // $r)==$r)) | {url}]' \
-    "$SESSION_LOG" 2>/dev/null || echo '[]')"
+  work="$(jq -cs --arg s "$sid" --arg r "$main_repo" \
+    '[.[] | select(.session==$s and (.type=="commit" or .type=="push" or .type=="pr_opened"))
+          | .repo = (.repo // $r)]' "$SESSION_LOG" 2>/dev/null)"
+  [ -n "$work" ] || work='[]'
 fi
-# Guard against jq hiccups so the payload always parses.
-case "$commits" in ''|*[!0-9]*) commits=0 ;; esac
-case "$pushes" in ''|*[!0-9]*) pushes=0 ;; esac
-[ -n "$prs" ] || prs='[]'
 
-payload="$(jq -cn \
-  --arg a "$action" --arg s "$sid" --arg repo "$repo" --arg b "$branch" \
-  --arg h "$head" --argjson commits "$commits" --argjson pushes "$pushes" \
-  --argjson prs "$prs" --arg status "$status" '
-  {action:$a, session_id:$s, repo:$repo, commits:$commits, pushes:$pushes, prs:$prs}
-  + (if $b != "" and $b != "?" then {branch:$b} else {} end)
-  + (if $h != "" then {head_sha:$h} else {} end)
-  + (if $status != "" then {status:$status} else {} end)
-' 2>/dev/null)"
-[ -n "$payload" ] || exit 0
+repos="$main_repo"
+if [ "$action" != "open" ]; then
+  repos="$(printf '%s' "$work" | jq -r --arg r "$main_repo" --arg since "$(state_get "$sid" koliseum_closed_at)" \
+    '([$r] + map(select(.at >= $since) | .repo)) | unique | .[]' 2>/dev/null)"
+  [ -n "$repos" ] || repos="$main_repo"
+fi
 
-# Fire and forget, with a short timeout so a slow network never stalls a hook.
-# The secret goes in a header via $VAR expansion, so it is never printed.
-curl -fsS -m 6 -X POST "$url" \
-  -H "content-type: application/json" \
-  -H "x-ingest-secret: $KOLISEUM_INGEST_SECRET" \
-  --data-binary "$payload" >/dev/null 2>&1 || true
+send() {
+  # One run. The secret goes in a header via $VAR expansion, so it is never printed.
+  local repo="$1" act="$action" branch="" head="" payload
+  if [ "$repo" = "$main_repo" ]; then branch="$(branch_name)"; head="$(head_sha)"
+  # Other repos have no "open" of their own; new work there (re)opens the run.
+  elif [ "$act" = update ]; then act=open; fi
+  payload="$(printf '%s' "$work" | jq -c \
+    --arg a "$act" --arg s "$sid" --arg repo "$repo" --arg main "$main_repo" \
+    --arg b "$branch" --arg h "$head" --arg status "$status" --argjson result "$result" '
+    map(select(.repo==$repo)) as $mine
+    | ($mine | map(select(.type=="commit"))) as $commits
+    | ($mine | map(select(.type=="pr_opened") | .url) | unique
+       | map({number: (capture("/pull/(?<n>[0-9]+)").n | tonumber), url: .})) as $prs
+    | ($mine | map(select(.branch)) | last // {}) as $last
+    | (if $b == "" or $b == "?" then ($last.branch // "") else $b end) as $branch
+    | (if $h == "" then ($last.sha // "") else $h end) as $head
+    | {action:$a, session_id:$s, repo:$repo, prs:$prs,
+       commits: ($commits | length),
+       pushes: ($mine | map(select(.type=="push")) | length)}
+    + (if $branch != "" then {branch:$branch} else {} end)
+    + (if $head != "" then {head_sha:$head} else {} end)
+    + (if $a != "close" then {} else
+        {status: $status,
+         summary: ($result.summary // (
+           (["Ended without a written summary."]
+            + ($commits[-4:] | map("Commit: " + (.subject // .sha)))
+            + (if ($prs | length) > 0
+               then ["PRs opened: " + ($prs | map("#" + (.number | tostring)) | join(", "))]
+               else [] end)
+            + (if ($commits | length) == 0 and ($prs | length) == 0
+               then ["No commits or PRs were made in this repo."] else [] end)
+           ) | join("\n")))}
+        # Cost covers the whole session, so it goes on one run only.
+        + (if $repo == $main and $result.cost_usd != null
+           then {cost_usd: $result.cost_usd} else {} end)
+      end)
+  ' 2>/dev/null)"
+  [ -n "$payload" ] || return 0
+  curl -fsS -m 6 -X POST "$url" \
+    -H "content-type: application/json" \
+    -H "x-ingest-secret: $KOLISEUM_INGEST_SECRET" \
+    --data-binary "$payload" >/dev/null 2>&1 || true
+}
+
+# Side by side, with a short timeout, so a slow network never stalls a hook.
+while IFS= read -r r; do [ -n "$r" ] && send "$r" & done <<< "$repos"
+wait
 exit 0
