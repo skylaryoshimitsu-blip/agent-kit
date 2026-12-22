@@ -4,11 +4,11 @@ How Golden works, learned from his corrections. Same format as fixes:
 when this comes up → why it matters → what to do.
 New entries arrive only through a PR that Golden merges.
 
-### L-004 · Approvals given in Discord never reach the agent
-- **When:** Golden replies "go" or "approved" in a Discord channel and nothing happens; the agent keeps waiting.
-- **Why:** discord-post.sh only sends messages through webhooks. The agent cannot read Discord, so replies there are invisible to it.
-- **Do:** Every gate request (plan, merge, anything else) must say in Discord and in the session chat: "Approve in the Claude session". Treat a chat reply as the approval and log it to #logs as approved via session chat.
-- **Source:** content-studio /feature (2026-11-27)
+### L-004 · Typed approvals in Discord never reach the agent; gate button taps do
+- **When:** Asking Golden to approve something, or Golden types "go" or "approved" in a Discord channel and nothing happens.
+- **Why:** discord-post.sh only sends messages through webhooks, so the agent never sees typed replies. Gates raised with koliseum-gate.sh are different: a tap on Approve or Reject is saved in Koliseum, where the agent can read it.
+- **Do:** Raise gates with koliseum-gate.sh and keep the approval id it prints. Check koliseum-gate-status.sh in the background until it says approved or rejected; nothing notifies the agent on its own. If no id is printed or the message has no buttons (it falls back to a plain post without the bot), say in Discord and in the session chat: "Approve in the Claude session". A chat reply always counts as approval too; log it to #logs as approved via session chat. A tap records the decision only: merging the PR is still up to Golden.
+- **Source:** content-studio /feature (2026-11-27); updated from koliseum /fix (2026-12-22)
 
 ### L-012 · UI test steps for Golden: exact live URL, one numbered click at a time
 - **When:** When asking Golden to press buttons in the app to finish a verification.
