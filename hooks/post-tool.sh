@@ -9,6 +9,7 @@ sid="$(printf '%s' "$input" | jq -r '.session_id // "unknown"')"
 tool="$(printf '%s' "$input" | jq -r '.tool_name // ""')"
 
 announce_if_needed "$sid"
+koliseum_open_if_needed "$sid"
 
 [ "$tool" = "Bash" ] || exit 0
 cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // ""')"

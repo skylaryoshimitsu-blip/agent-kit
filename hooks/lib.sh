@@ -51,9 +51,16 @@ announce_if_needed() {
   local br="$(state_get "$sid" start_branch)"
   post logs "🟢 **Session started** — \`$(repo_name)\` on \`${br:-$(branch_name)}\`
 ${started:-$(now_human)}"
-  # Open the run in Koliseum at the first real action, so background helper
-  # sessions that never use a tool never create an empty run. No-op if the
-  # Koliseum ingest secret isn't set.
+}
+
+# Open the run in Koliseum at the first real action, so background helper
+# sessions that never use a tool never create an empty run. Session end clears
+# the flag, so a resumed session reopens its run at its next action. No-op if
+# the Koliseum ingest secret isn't set.
+koliseum_open_if_needed() {
+  local sid="$1"
+  [ -n "$(state_get "$sid" koliseum_open)" ] && return 0
+  state_set "$sid" koliseum_open 1
   "$HOOK_DIR/koliseum-post.sh" open "$sid" >/dev/null 2>&1 || true
 }
 
