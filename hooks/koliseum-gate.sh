@@ -3,11 +3,15 @@
 #
 # Usage: koliseum-gate.sh <spec|prod_merge|prod_sql> "<title>" ["<detail>"]
 #
-# Always posts to #approvals (works with or without Koliseum). When the Koliseum
-# ingest secret is set, it also creates an approval attached to this session's
-# open run and prints its id, which you can poll with koliseum-gate-status.sh.
+# Posting, in order of preference:
+#   - If the Koliseum bot is configured (DISCORD_BOT_TOKEN + the channel id) and
+#     the gate was recorded, the message is posted AS THE BOT with Approve/Reject
+#     buttons; a tap decides it from Discord (even on a phone).
+#   - Otherwise it falls back to a plain #approvals webhook post, which always
+#     works but has no buttons.
 #
-# This never blocks: the owner decides from the dashboard (or, later, Discord).
+# Prints the Koliseum approval id, which you can poll with koliseum-gate-status.sh.
+# This never blocks: the owner decides from the dashboard or Discord.
 source "$(dirname "$0")/lib.sh"
 
 gate_type="$1"
@@ -18,23 +22,49 @@ if [ -z "$gate_type" ] || [ -z "$title" ]; then
   exit 2
 fi
 
-# Always notify #approvals.
-post approvals "🚦 **Gate — ${gate_type}** · \`$(repo_name)\`
+repo="$(repo_name)"
+content="🚦 **Gate — ${gate_type}** · \`${repo}\`
 ${title}${detail:+
 ${detail}}"
 
-# Record the gate in Koliseum, if configured.
+# 1) Record the gate in Koliseum (if configured), to get the approval id.
+aid=""
 if [ -n "${KOLISEUM_INGEST_SECRET:-}" ]; then
-  url="${KOLISEUM_INGEST_URL:-https://zhdkftiljrajirtqcshi.supabase.co/functions/v1/agent-ingest}"
-  payload="$(jq -cn --arg repo "$(repo_name)" --arg gt "$gate_type" --arg t "$title" --arg d "$detail" \
+  ingest_url="${KOLISEUM_INGEST_URL:-https://zhdkftiljrajirtqcshi.supabase.co/functions/v1/agent-ingest}"
+  payload="$(jq -cn --arg repo "$repo" --arg gt "$gate_type" --arg t "$title" --arg d "$detail" \
     '{action:"gate", repo:$repo, gate_type:$gt, title:$t} + (if $d != "" then {detail:$d} else {} end)')"
-  resp="$(curl -fsS -m 8 -X POST "$url" \
+  resp="$(curl -fsS -m 8 -X POST "$ingest_url" \
     -H "content-type: application/json" \
     -H "x-ingest-secret: $KOLISEUM_INGEST_SECRET" \
     --data-binary "$payload" 2>/dev/null)"
   aid="$(printf '%s' "$resp" | jq -r '.approval_id // empty' 2>/dev/null)"
-  if [ -n "$aid" ]; then
-    echo "koliseum approval: $aid"
-  fi
+fi
+
+# 2) Post the gate. Buttons via the bot when we can; plain webhook otherwise.
+posted_with_buttons=""
+if [ -n "${DISCORD_BOT_TOKEN:-}" ] && [ -n "${DISCORD_APPROVALS_CHANNEL_ID:-}" ] && [ -n "$aid" ]; then
+  body="$(jq -cn --arg content "$content" --arg aid "$aid" '{
+    content: $content,
+    components: [ { type: 1, components: [
+      { type: 2, style: 3, label: "Approve", custom_id: ("gate:" + $aid + ":approve") },
+      { type: 2, style: 4, label: "Reject",  custom_id: ("gate:" + $aid + ":reject") }
+    ] } ]
+  }')"
+  api_base="${DISCORD_API_BASE:-https://discord.com/api/v10}"
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -m 10 \
+    -X POST "${api_base}/channels/${DISCORD_APPROVALS_CHANNEL_ID}/messages" \
+    -H "authorization: Bot ${DISCORD_BOT_TOKEN}" \
+    -H "content-type: application/json" \
+    --data-binary "$body" 2>/dev/null)"
+  case "$code" in 2*) posted_with_buttons=1 ;; esac
+fi
+
+# Fallback: plain webhook post (also covers a failed bot post).
+if [ -z "$posted_with_buttons" ]; then
+  post approvals "$content"
+fi
+
+if [ -n "$aid" ]; then
+  echo "koliseum approval: $aid"
 fi
 exit 0
