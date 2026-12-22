@@ -86,3 +86,15 @@ New entries arrive only through a PR that Golden merges.
 - **Root cause:** The command did not match any deny entry as written, so it fell through to the normal allow path. The exact matching behaviour was not inspected, and the lesson does not depend on it: a deny list constrains the command spellings it lists, not the action itself, so it cannot be relied on as the thing that makes a destructive action impossible.
 - **Fix:** Treat the deny list as a backstop, never as the gate. Ask Golden before any irreversible git action — force-push, history rewrite, branch delete — exactly as the approval rules require, and do not infer from a command succeeding that it was permitted: a command that runs is not evidence of approval. When the enforcement is meant to be real, widen the patterns to cover every spelling of the same action (the `=value` form included) and re-test one of them, rather than assuming a single pattern closes it. Flag the gap to Golden when found; the rules text promising enforcement should match what the patterns actually stop.
 - **Source:** agent-kit /fix (2026-12-15)
+
+### L-020 · Discord button tap is saved but the message keeps its buttons
+- **Symptom:** Tapping a button on a bot message records the decision, yet the message never updates and its buttons stay. It works on some taps and not others, and the function logs show a 200 every time.
+- **Root cause:** Discord drops an interaction reply that takes about 3 seconds or more. The handler made several database calls one after another before replying. The function ran in a different region from the database, so each call was slow, and a slow tap passed the limit after the write had already succeeded.
+- **Fix:** Verify the signature, reply at once with a deferred update (response type 6 for buttons), then do the work in the background (EdgeRuntime.waitUntil on Supabase) and edit the message through the interaction webhook. Make a repeat tap on a decided item bring its message up to date without changing the decision. To confirm the cause, compare execution_time_ms in the function logs for a tap that worked and one that did not. The same applies to any webhook sender with a short reply limit.
+- **Source:** koliseum /fix (2026-12-22)
+
+### L-021 · Supabase says no permission because another connected account owns the project
+- **Symptom:** Supabase tools return 'You do not have permission to perform this action' for a project an earlier session worked with normally.
+- **Root cause:** Several Supabase accounts are connected, each with its own set of tools, and only one of them holds the project. The account label does not always show which.
+- **Fix:** Find which connection holds the project before calling the check blocked: look at which tool set the earlier session used, or call list_projects on each account the project's profile allows. On client work, use only the account the client's profile names. Say in the report which connection was used.
+- **Source:** koliseum /fix (2026-12-22)
