@@ -21,4 +21,8 @@ fi
 log_event "session_end" "$sid" "$(jq -cn --arg d "$dur" '{duration: $d}')"
 post logs "🔴 **Session ended** — \`$(repo_name)\`
 $(now_human) · duration $dur · $commits commit(s)"
+# Close the run in Koliseum (no-op if the ingest secret isn't set). Clearing the
+# flag lets a resumed session reopen the run.
+state_set "$sid" koliseum_open ""
+"$HOOK_DIR/koliseum-post.sh" close "$sid" succeeded >/dev/null 2>&1 || true
 exit 0

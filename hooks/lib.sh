@@ -53,6 +53,17 @@ announce_if_needed() {
 ${started:-$(now_human)}"
 }
 
+# Open the run in Koliseum at the first real action, so background helper
+# sessions that never use a tool never create an empty run. Session end clears
+# the flag, so a resumed session reopens its run at its next action. No-op if
+# the Koliseum ingest secret isn't set.
+koliseum_open_if_needed() {
+  local sid="$1"
+  [ -n "$(state_get "$sid" koliseum_open)" ] && return 0
+  state_set "$sid" koliseum_open 1
+  "$HOOK_DIR/koliseum-post.sh" open "$sid" >/dev/null 2>&1 || true
+}
+
 # Append one event to the local session log (feeds the step 4 reports).
 log_event() {
   # usage: log_event <type> <session_id> [json-extra]
