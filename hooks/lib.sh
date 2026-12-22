@@ -26,16 +26,17 @@ now_human() {
     "$(TZ=America/New_York date '+%-I:%M %p')"
 }
 
+# Repo and commit helpers take an optional folder; the default is the project.
 repo_name() {
-  local r
-  r="$(git -C "$PROJECT_DIR" remote get-url origin 2>/dev/null | sed -E 's#(\.git)?$##; s#.*[/:]([^/]+/[^/]+)$#\1#')"
-  echo "${r:-$(basename "$PROJECT_DIR")}"
+  local r d="${1:-$PROJECT_DIR}"
+  r="$(git -C "$d" remote get-url origin 2>/dev/null | sed -E 's#(\.git)?$##; s#.*[/:]([^/]+/[^/]+)$#\1#')"
+  echo "${r:-$(basename "$d")}"
 }
 
-branch_name() { git -C "$PROJECT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?"; }
+branch_name() { git -C "${1:-$PROJECT_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?"; }
 
-head_sha() { git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null; }
-upstream_sha() { git -C "$PROJECT_DIR" rev-parse --short '@{u}' 2>/dev/null; }
+head_sha() { git -C "${1:-$PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null; }
+upstream_sha() { git -C "${1:-$PROJECT_DIR}" rev-parse --short '@{u}' 2>/dev/null; }
 
 # Per-session state files (kept in .agent/, never committed).
 state_get() { cat "$AGENT_DIR/state-$1-$2" 2>/dev/null; }
@@ -62,6 +63,31 @@ koliseum_open_if_needed() {
   [ -n "$(state_get "$sid" koliseum_open)" ] && return 0
   state_set "$sid" koliseum_open 1
   "$HOOK_DIR/koliseum-post.sh" open "$sid" >/dev/null 2>&1 || true
+}
+
+# Tell Koliseum the session is still alive. Only while its run is open.
+koliseum_update() {
+  local sid="$1"
+  [ -n "$(state_get "$sid" koliseum_open)" ] || return 0
+  state_set "$sid" koliseum_seen "$(date +%s)"
+  "$HOOK_DIR/koliseum-post.sh" update "$sid" >/dev/null 2>&1 || true
+}
+
+# During long turns, the same at most every 10 minutes.
+koliseum_heartbeat() {
+  local last; last="$(state_get "$1" koliseum_seen)"
+  [ $(( $(date +%s) - ${last:-0} )) -ge 600 ] && koliseum_update "$1"
+  return 0
+}
+
+# Close the session's runs. Clearing the flag lets later work reopen them.
+koliseum_close() {
+  local sid="$1" status="$2"
+  [ -n "$(state_get "$sid" koliseum_open)" ] || return 0
+  state_set "$sid" koliseum_open ""
+  state_set "$sid" result_pending ""
+  "$HOOK_DIR/koliseum-post.sh" close "$sid" "$status" >/dev/null 2>&1 || true
+  state_set "$sid" koliseum_closed_at "$(now_utc)"
 }
 
 # Append one event to the local session log (feeds the step 4 reports).

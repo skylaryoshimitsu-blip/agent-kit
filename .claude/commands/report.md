@@ -26,6 +26,9 @@ Otherwise, write the session report:
 3. **Build, post, archive:** `bash <hooks>/report.sh session .agent/report-input.json`. This posts the message and PDF to #reports and saves both to the agent-reports repo.
 4. If the archive step fails because agent-reports isn't reachable: attach the `skylaryoshimitsu-blip/agent-reports` repo to this session (push access), then run `bash <hooks>/report.sh archive`. Never rerun `report.sh session` — that would post the report to #reports twice. If it still fails, say so plainly; the Discord report still counts as delivered.
 5. Post "Session ended" with the end time to #logs.
+   Then **save the run's result** for Koliseum: write a 3 to 6 line plain-language summary (what was done, what is open; same rules as the report) to `.agent/run-summary.txt` and run `bash <hooks>/koliseum-finish.sh <succeeded|failed|cancelled> .agent/run-summary.txt [cost_usd]`. The run closes when this turn ends.
+   - `succeeded`: the session did what was asked. `failed`: it couldn't. `cancelled`: Golden stopped it.
+   - `cost_usd`: only if the `get_session` tool is available. Call it without a session id and use `external_metadata.usage.cost_usd`. Otherwise leave it out; never estimate.
 6. **Lessons** (Section 12). If this session produced anything worth remembering — a solved bug, a correction from Golden, a rejected plan, a failed verification — write `.agent/lessons-input.json`:
    ```json
    [{"type": "fixes", "title": "...", "symptom": "...", "cause": "...", "fix": "...", "source": "<project> /fix (date)"}]
