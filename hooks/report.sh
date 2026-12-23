@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build, post, and archive a report.
 #
-#   report.sh session <report.json>   session report: PDF + #reports post + archive
+#   report.sh session <report.json>   session report: PDF + archive, and a #reports post
+#                                     unless Koliseum records this session (it posts its own)
 #   report.sh archive                 save the last report to agent-reports only (no Discord post)
 #   report.sh weekly [YYYY-MM-DD]     weekly rollup:  PDF + #reports post
 #
@@ -52,7 +53,7 @@ archive_last() {
         echo "archived to agent-reports on branch $sb (main was not writable from this session)"
       else
         echo "ARCHIVE FAILED: report was posted to Discord but not saved to agent-reports" >&2
-        "$HOOK_DIR/discord-post.sh" logs "❌ Report archive failed for \`$pid\` ($stem). The report is in #reports but not in agent-reports."
+        "$HOOK_DIR/discord-post.sh" logs "❌ Report archive failed for \`$pid\` ($stem). It is not in agent-reports."
         return 1
       fi
     fi
@@ -70,7 +71,11 @@ case "$mode" in
     out="$PROJECT_DIR/.agent/out.json"
     msg="$(jq -r .message "$out")"; pdf="$(jq -r .pdf "$out")"; js="$(jq -r .json "$out")"
     pid="$(jq -r .project_id "$out")"; stem="$(jq -r .stem "$out")"
-    "$HOOK_DIR/discord-post.sh" reports --file "$pdf" "$msg"
+    if [ -n "${KOLISEUM_INGEST_SECRET:-}" ]; then
+      echo "not posted here: Koliseum posts this session's work report to #reports after its run closes"
+    else
+      "$HOOK_DIR/discord-post.sh" reports --file "$pdf" "$msg"
+    fi
 
     archive_last
     ;;
