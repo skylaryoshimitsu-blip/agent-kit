@@ -43,6 +43,14 @@ if [ -f "$SESSION_LOG" ]; then
   [ -n "$work" ] || work='[]'
 fi
 
+# Measured by report.py from the same log, for the work report Koliseum posts.
+times='{}'
+if [ "$action" = close ]; then
+  times="$(CLAUDE_PROJECT_DIR="$PROJECT_DIR" python3 "$HOOK_DIR/report.py" data 2>/dev/null | jq -c --arg s "$sid" \
+    'if .session==$s and .measured then {agent_seconds, hands_on_seconds} else {} end' 2>/dev/null)"
+  [ -n "$times" ] || times='{}'
+fi
+
 repos="$main_repo"
 if [ "$action" != "open" ]; then
   repos="$(printf '%s' "$work" | jq -r --arg r "$main_repo" --arg since "$(state_get "$sid" koliseum_closed_at)" \
@@ -58,7 +66,7 @@ send() {
   elif [ "$act" = update ]; then act=open; fi
   payload="$(printf '%s' "$work" | jq -c \
     --arg a "$act" --arg s "$sid" --arg repo "$repo" --arg main "$main_repo" \
-    --arg b "$branch" --arg h "$head" --arg status "$status" --argjson result "$result" '
+    --arg b "$branch" --arg h "$head" --arg status "$status" --argjson result "$result" --argjson times "$times" '
     map(select(.repo==$repo)) as $mine
     | ($mine | map(select(.type=="commit"))) as $commits
     | ($mine | map(select(.type=="pr_opened") | .url) | unique
@@ -71,7 +79,7 @@ send() {
        pushes: ($mine | map(select(.type=="push")) | length)}
     + (if $branch != "" then {branch:$branch} else {} end)
     + (if $head != "" then {head_sha:$head} else {} end)
-    + (if $a != "close" then {} else
+    + (if $a != "close" then {} else $times +
         {status: $status,
          summary: ($result.summary // (
            (["Ended without a written summary."]
