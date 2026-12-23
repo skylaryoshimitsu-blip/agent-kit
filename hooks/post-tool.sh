@@ -8,14 +8,18 @@ input="$(cat)"
 sid="$(printf '%s' "$input" | jq -r '.session_id // "unknown"')"
 tool="$(printf '%s' "$input" | jq -r '.tool_name // ""')"
 
-# Log a PR once per session, under the repo in its URL.
-record_pr() {
-  local sid="$1" url="$2" repo
-  [ -n "$url" ] || return 0
-  grep -F '"pr_opened"' "$SESSION_LOG" 2>/dev/null | grep -F "\"$sid\"" | grep -qF "\"$url\"" && return 0
-  repo="$(printf '%s' "$url" | sed -E 's#https://github\.com/([^/]+/[^/]+)/pull/.*#\1#')"
-  log_event "pr_opened" "$sid" "$(jq -cn --arg u "$url" --arg repo "$repo" '{url:$u, repo:$repo}')"
-  post logs "🔀 PR opened: $url"
+# Log each PR once per session, under the repo in its URL. All are logged before
+# anything is sent, so a slow network can't lose one to the hook's time limit.
+record_prs() {
+  local sid="$1" url repo new=""
+  for url in $2; do
+    grep -F '"pr_opened"' "$SESSION_LOG" 2>/dev/null | grep -F "\"$sid\"" | grep -qF "\"$url\"" && continue
+    repo="$(printf '%s' "$url" | sed -E 's#https://github\.com/([^/]+/[^/]+)/pull/.*#\1#')"
+    log_event "pr_opened" "$sid" "$(jq -cn --arg u "$url" --arg repo "$repo" '{url:$u, repo:$repo}')"
+    new="$new $url"
+  done
+  [ -n "$new" ] || return 0
+  for url in $new; do post logs "🔀 PR opened: $url"; done
   koliseum_update "$sid"
 }
 
@@ -27,7 +31,7 @@ koliseum_heartbeat "$sid"
 # A PR opened through a GitHub tool rather than the command line.
 case "$tool" in *create_pull_request)
   url="$(printf '%s' "$input" | jq -r '.tool_response | tostring' | grep -oE 'https://github\.com/[^/ "\\]+/[^/ "\\]+/pull/[0-9]+' | head -1)"
-  record_pr "$sid" "$url" ;;
+  record_prs "$sid" "$url" ;;
 esac
 
 [ "$tool" = "Bash" ] || exit 0
@@ -112,14 +116,29 @@ $(printf '%s' "$pout" | grep -E 'rejected|error|fatal|hint' | head -8)
   fi
 fi
 
-# PR opened with `gh pr create`, which prints the PR's URL...
-if printf '%s' "$cmd" | grep -qE 'gh pr create'; then
-  record_pr "$sid" "$(printf '%s' "$out" | grep -oE 'https://github\.com/[^/ ]+/[^/ ]+/pull/[0-9]+' | tail -1)"
-# ...or with `gh api repos/<repo>/pulls` and fields to send (cloud sessions).
-elif printf '%s' "$cmd" | grep -qE 'gh api' \
-     && printf '%s' "$cmd" | grep -qE 'repos/[^ /]+/[^ /]+/pulls["'"'"']?( |\\|$)' \
-     && printf '%s' "$cmd" | grep -qE -- '( -f| -F|--field|--raw-field|--input|POST)'; then
-  prepo="$(printf '%s' "$cmd" | grep -oE 'repos/[^ /]+/[^ /]+/pulls["'"'"']?( |\\|$)' | head -1 | sed -E 's#repos/([^/]+/[^/]+)/pulls.*#\1#')"
-  record_pr "$sid" "$(printf '%s' "$out" | grep -oE "https://github\.com/$prepo/pull/[0-9]+" | head -1)"
+# PRs opened by the command, which may open several. Each pattern below matches
+# the PR URLs to read from the output.
+pr_patterns=""
+any_repo='[^/ "\\]+/[^/ "\\]+'
+# `gh pr create` prints the new PR's URL...
+printf '%s' "$cmd" | grep -qE 'gh pr create' && pr_patterns="$any_repo"
+# ...and so does `gh api repos/<repo>/pulls` with fields to send (cloud sessions).
+# Each `gh api` call is judged on its own, so one that only lists PRs is skipped.
+endpoint='repos/[^ /]+(/[^ /]+)?/pulls["'"'"']?( |\\|$)'
+while IFS= read -r call; do
+  printf '%s' "$call" | grep -qE -- '( -f| -F|--field|--raw-field|--input|POST)' || continue
+  printf '%s' "$call" | grep -qE -- '(-X|--method)[ =]?["'"'"']?GET' && continue
+  prepo="$(printf '%s' "$call" | grep -oE "$endpoint" | head -1 | sed -E 's#^repos/(.*)/pulls.*#\1#; s#\.#\\.#g')"
+  # A repo given as a shell variable or {owner}/{repo} isn't known here.
+  case "$prepo" in *'$'*|*'{'*) prepo="$any_repo" ;; esac
+  pr_patterns="$pr_patterns
+$prepo"
+done <<< "$(printf '%s' "$cmd" | tr '\n' ' ' | awk '{ gsub(/gh api/, "\n&"); print }' | grep -E "^gh api.*$endpoint")"
+
+pr_patterns="$(printf '%s\n' "$pr_patterns" | grep . | paste -sd'|' -)"
+if [ -n "$pr_patterns" ]; then
+  # A PR's own title and description can link to other PRs, so leave them out.
+  record_prs "$sid" "$(printf '%s' "$out" | sed -E 's/"(title|body)": *"([^"\\]|\\.)*"//g' \
+    | grep -oE "https://github\.com/($pr_patterns)/pull/[0-9]+" | awk '!seen[$0]++')"
 fi
 exit 0
