@@ -69,7 +69,7 @@ Set in Claude Code's environment settings, never in a repo:
 
 ## Reports archive
 
-`/report` posts to #reports and also saves each report (JSON + PDF) to the private
+`/report` posts to #reports (through Koliseum when it records the session) and also saves each report (JSON + PDF) to the private
 `agent-reports` repo under `reports/<project_id>/`. The weekly rollup reads from it.
 
 - The repo is cloned next to the project (`../agent-reports`) on first use.

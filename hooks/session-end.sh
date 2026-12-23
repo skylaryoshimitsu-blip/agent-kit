@@ -21,4 +21,14 @@ fi
 log_event "session_end" "$sid" "$(jq -cn --arg d "$dur" '{duration: $d}')"
 post logs "🔴 **Session ended** — \`$(repo_name)\`
 $(now_human) · duration $dur · $commits commit(s)"
+# Close the run in Koliseum, unless /report already did. A saved result wins;
+# otherwise a session cut off mid-answer is cancelled, and one that finished its
+# last turn succeeded. "failed" is only ever declared by the agent.
+status=""
+[ -n "$(state_get "$sid" result_pending)" ] && status="$(state_get "$sid" result | jq -r '.status // ""' 2>/dev/null)"
+if [ -z "$status" ]; then
+  last="$(jq -r --arg s "$sid" 'select((.type=="prompt" or .type=="turn_end") and .session==$s) | .type' "$SESSION_LOG" 2>/dev/null | tail -1)"
+  [ "$last" = prompt ] && status=cancelled || status=succeeded
+fi
+koliseum_close "$sid" "$status"
 exit 0
