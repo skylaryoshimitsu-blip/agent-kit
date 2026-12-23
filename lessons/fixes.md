@@ -104,3 +104,9 @@ New entries arrive only through a PR that Golden merges.
 - **Root cause:** The 401 only shows that some secret exists. The saved value had a line break in the middle from a bad paste, so it could never match the sender's copy.
 - **Fix:** Do not report a webhook as set up until a real signed event has been accepted and stored; send one right after the secret is saved. If it is refused, read the function logs first, then log only yes/no facts about the saved value (has a line break, has outer spaces, length as expected), never the value. For the new secret, give a command that puts a clean single-line value straight on the clipboard, and have it pasted into both places in one go.
 - **Source:** koliseum /feature (2026-12-23)
+
+### L-024 · A page silently shows only the first 1,000 rows from Supabase
+- **Symptom:** A list or history looks complete, with no error, but its newest entries are missing once there are more than 1,000 rows. Local tests pass.
+- **Root cause:** The Supabase API returns at most 1,000 rows per request by default and does not say that it stopped. The test server used locally had no such limit, so the fault could not show up there.
+- **Fix:** Whenever a table can grow past 1,000 rows, load it in pages (range) until a page comes back short. Give the local test server the same limit as the real one, and test with more rows than the limit. After any bulk import, look at the largest group of rows and check that it shows in full on the live page.
+- **Source:** koliseum /feature (2026-12-23)
