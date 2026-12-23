@@ -98,3 +98,9 @@ New entries arrive only through a PR that Golden merges.
 - **Root cause:** Several Supabase accounts are connected, each with its own set of tools, and only one of them holds the project. The account label does not always show which.
 - **Fix:** Find which connection holds the project before calling the check blocked: look at which tool set the earlier session used, or call list_projects on each account the project's profile allows. On client work, use only the account the client's profile names. Say in the report which connection was used.
 - **Source:** koliseum /fix (2026-12-22)
+
+### L-022 · A webhook secret that is set can still be wrong: prove it with one accepted event
+- **Symptom:** The webhook endpoint answers unsigned requests with 401 instead of 'not configured', so the secret looks set up, but every real event is refused with 'bad signature'.
+- **Root cause:** The 401 only shows that some secret exists. The saved value had a line break in the middle from a bad paste, so it could never match the sender's copy.
+- **Fix:** Do not report a webhook as set up until a real signed event has been accepted and stored; send one right after the secret is saved. If it is refused, read the function logs first, then log only yes/no facts about the saved value (has a line break, has outer spaces, length as expected), never the value. For the new secret, give a command that puts a clean single-line value straight on the clipboard, and have it pasted into both places in one go.
+- **Source:** koliseum /feature (2026-12-23)
