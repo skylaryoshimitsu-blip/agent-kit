@@ -8,6 +8,9 @@
 # Contract, like discord-post.sh: this NEVER fails a session. It is a silent
 # no-op unless KOLISEUM_INGEST_SECRET is set, and every error is swallowed.
 #
+# A cloud session also sends its own id, so Koliseum can match the run to the task
+# it started the session for.
+#
 # Usage: koliseum-post.sh <open|update|close> <session_id> [status]
 #   open    this project's run only
 #   update  this project's run, plus any other repo the session has worked in
@@ -66,7 +69,8 @@ send() {
   elif [ "$act" = update ]; then act=open; fi
   payload="$(printf '%s' "$work" | jq -c \
     --arg a "$act" --arg s "$sid" --arg repo "$repo" --arg main "$main_repo" \
-    --arg b "$branch" --arg h "$head" --arg status "$status" --argjson result "$result" --argjson times "$times" '
+    --arg b "$branch" --arg h "$head" --arg status "$status" \
+    --arg cloud "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" --argjson result "$result" --argjson times "$times" '
     map(select(.repo==$repo)) as $mine
     | ($mine | map(select(.type=="commit"))) as $commits
     | ($mine | map(select(.type=="pr_opened") | .url) | unique
@@ -79,6 +83,7 @@ send() {
        pushes: ($mine | map(select(.type=="push")) | length)}
     + (if $branch != "" then {branch:$branch} else {} end)
     + (if $head != "" then {head_sha:$head} else {} end)
+    + (if $cloud != "" then {cloud_session_id:$cloud} else {} end)
     + (if $a != "close" then {} else $times +
         {status: $status,
          summary: ($result.summary // (
