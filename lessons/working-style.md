@@ -51,3 +51,9 @@ New entries arrive only through a PR that Golden merges.
 - **Why:** Verification attaches to specific bytes. Retyping breaks that link while leaving the claim 'this was tested' feeling true, because the source it was copied from really was tested.
 - **Do:** Prefer a route that reads the file from disk: a CLI, or an API endpoint that accepts a file upload. Where that needs a credential the environment lacks, ask for it rather than hand-copying, and say why. If transcription genuinely cannot be avoided, say plainly that what was deployed is a copy and that the verification covers the original, then re-verify the deployed artefact in place before calling it done.
 - **Source:** 
+
+### L-037 · Finish the flow: after each action, show the next step where the action was taken
+- **When:** Building a feature with several steps (make, approve, start, result) where Golden acts in one place and the next step or the result is somewhere else.
+- **Why:** Twice, a tested feature looked broken to Golden: a run's result was not shown where it was started, and after an approval nothing offered the next step. Every part passed its own test.
+- **Do:** Before asking for a test, walk the whole flow as Golden would, on a phone, from the last thing he taps. At each point the same screen must show what happened and the next button, and no wording may claim a step that has not happened.
+- **Source:** koliseum /feature (2026-12-23)

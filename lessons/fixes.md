@@ -152,3 +152,15 @@ New entries arrive only through a PR that Golden merges.
 - **Root cause:** Deno resolves module specifiers literally and will not map a `.js` specifier onto a `.ts` file on disk. Node and most bundlers do, so nothing locally reveals the difference.
 - **Fix:** Use explicit `.ts` specifiers in any package meant to run on both, and set `allowImportingTsExtensions` in the shared tsconfig, which requires `noEmit`. Verify both directions rather than assuming: run the real runtime once against the real files, and confirm the old form actually failed, so the change is known to be necessary rather than merely harmless.
 - **Source:** 
+
+### L-035 · One request that must happen once can be sent twice: Deno resends a POST when a reused connection drops
+- **Symptom:** A function that sends one POST (start a job, charge, create) sometimes causes it twice, though the code never retries and logs a single call.
+- **Root cause:** Deno's fetch resends a request by itself when a kept-alive connection turns out to be closed. It can do that because a text body can be sent again.
+- **Fix:** Send the body as a stream (`new Blob([text]).stream()` with `duplex: "half"`), which can only be sent once, and treat a dropped connection as "may have happened", never as a reason to retry. Prove it with a local server that drops the connection and counts requests.
+- **Source:** koliseum /feature (2026-12-23)
+
+### L-036 · Testing a hook inside a session where that hook is live records the test's sample data as real
+- **Symptom:** Made-up PRs or repos (such as o/r) appear in #logs and as runs in Koliseum after someone tests a kit hook.
+- **Root cause:** The live hook also reads the test command and its output. When both a PR-creating command and sample PR URLs appear there, it records them.
+- **Fix:** Keep sample commands and URLs inside a test file, and run that file as a command of its own. If made-up runs were saved, list them, show Golden the exact delete, and remove them only after a yes.
+- **Source:** agent-kit /fix (2026-12-23)
