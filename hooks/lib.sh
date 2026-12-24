@@ -14,6 +14,7 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(find_project_dir)}"
 AGENT_DIR="$PROJECT_DIR/.agent"
 SESSION_LOG="$AGENT_DIR/session-log.jsonl"
 mkdir -p "$AGENT_DIR" 2>/dev/null
+KOLISEUM_INGEST_DEFAULT="https://zhdkftiljrajirtqcshi.supabase.co/functions/v1/agent-ingest"
 
 post() { "$HOOK_DIR/discord-post.sh" "$@"; }
 
@@ -88,6 +89,33 @@ koliseum_close() {
   state_set "$sid" result_pending ""
   "$HOOK_DIR/koliseum-post.sh" close "$sid" "$status" >/dev/null 2>&1 || true
   state_set "$sid" koliseum_closed_at "$(now_utc)"
+}
+
+# Did Golden press Stop on this session in Koliseum? Claude Code has no way to stop
+# a session from outside, so this asks after each action. Prints what ends the turn.
+# It is printed again after any later action: inside a subagent it ends only the
+# subagent, and a background task finishing starts a new turn by itself.
+# No answer means carry on. Only cloud sessions that Koliseum started are asked about.
+koliseum_stop_if_asked() {
+  local sid="$1" answer first
+  [ -n "${KOLISEUM_INGEST_SECRET:-}" ] && [ -n "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" ] || return 0
+  if [ -z "$(state_get "$sid" stopped)" ]; then
+    [ -n "$(state_get "$sid" stop_never)" ] && return 0
+    answer="$(jq -cn --arg c "$CLAUDE_CODE_REMOTE_SESSION_ID" '{action:"stop_status", cloud_session_id:$c}' \
+      | curl -fsS -m 3 -X POST "${KOLISEUM_INGEST_URL:-$KOLISEUM_INGEST_DEFAULT}" -H "content-type: application/json" \
+          -H "x-ingest-secret: $KOLISEUM_INGEST_SECRET" --data-binary @- 2>/dev/null | jq -r '.stop | tostring' 2>/dev/null)"
+    if [ "$answer" = null ]; then
+      # Koliseum may still be saving which session it started, so be sure first.
+      first="$(state_get "$sid" stop_asked)"
+      [ -n "$first" ] || state_set "$sid" stop_asked "$(date +%s)"
+      [ -n "$first" ] && [ $(( $(date +%s) - first )) -ge 300 ] && state_set "$sid" stop_never 1
+    fi
+    [ "$answer" = true ] || return 0
+    state_set "$sid" stopped 1
+    post logs "🛑 **Stopped from Koliseum** — \`$(repo_name)\`" >/dev/null
+  fi
+  koliseum_close "$sid" cancelled
+  jq -cn '{continue:false, stopReason:"Golden stopped this session from Koliseum. It stays stopped. To carry on, use Ask for changes or start another agent there."}'
 }
 
 # Append one event to the local session log (feeds the step 4 reports).
