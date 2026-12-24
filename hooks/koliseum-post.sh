@@ -42,7 +42,12 @@ work='[]'
 if [ -f "$SESSION_LOG" ]; then
   work="$(jq -cs --arg s "$sid" --arg r "$main_repo" \
     '[.[] | select(.session==$s and (.type=="commit" or .type=="push" or .type=="pr_opened"))
-          | .repo = (.repo // $r)]' "$SESSION_LOG" 2>/dev/null)"
+          | .repo = (.repo // $r)]
+     # GitHub accepts a repo name in any letter case, so a clone and its PR can spell it
+     # differently. One repo is one run: use the spelling of this project, else of the PR.
+     | (([{repo:$r}] + map(select(.type=="pr_opened")) + .) | reverse
+        | map({(.repo | ascii_downcase): .repo}) | add) as $names
+     | map(.repo = $names[.repo | ascii_downcase])' "$SESSION_LOG" 2>/dev/null)"
   [ -n "$work" ] || work='[]'
 fi
 
