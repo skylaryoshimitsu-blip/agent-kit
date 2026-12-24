@@ -3,11 +3,20 @@
 #
 #   lessons.sh index                       titles of all lessons (printed at session start)
 #   lessons.sh search "<error or topic>"   best-matching lessons, full text
-#   lessons.sh propose <proposals.json>    add proposals on a branch in the agent-kit repo,
-#                                          push it, and print the branch to open a PR from
-#   lessons.sh announce <pr-url>           post each proposed lesson to #lessons with the PR link
+#   lessons.sh propose <proposals.json>    suggest new lessons: each one becomes a file and a PR of
+#                                          its own in agent-kit, so Golden decides on each by itself.
+#                                          Pushes, opens the PRs and posts them to #lessons.
+#   lessons.sh announce <pr-url> <id>      post one to #lessons, when its PR was opened by hand
 #
 # proposals.json: [{"type":"fixes|working-style","title":"","symptom":"","cause":"","fix":"","source":""}]
+#
+# Lessons live in lessons/fixes.md and lessons/working-style.md, and newer ones in a file each
+# (lessons/fixes/L-NNN.md). agent-kit is public, so propose refuses a lesson that names another
+# repo the session worked in, or that holds an address, an email or a key.
+#
+# Koliseum shows the PRs of claude/lesson-* branches on Home, with Approve and Reject. The number
+# is reserved by pushing that branch, so two sessions can't take the same one. All git work happens
+# in a temporary worktree: a suggestion is never counted as work on the session's own task.
 #
 # Where the kit lives: the agent-kit repo itself, or a clone at $AGENT_KIT_DIR / ../agent-kit
 # (attach agent-kit to the session). The vendored .agent-kit/ copy is used read-only for search.
@@ -27,11 +36,18 @@ lessons_dir() {
   echo "$KIT_SELF/lessons"
 }
 
+post_lesson() { # <id> <title> <body> <pr-url>
+  post lessons "💡 **Lesson $1** — $2
+$3
+Approve or reject it on Koliseum's Home, or on GitHub (merge or close). To change the wording, edit the file in the PR.
+$4"
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   index)
     d="$(lessons_dir)"
-    grep -h -E '^### L-[0-9]+' "$d"/*.md "$d"/playbooks/*.md 2>/dev/null | sed -E 's/^### //' || true
+    grep -rhE --include='*.md' '^### L-[0-9]+' "$d" 2>/dev/null | sed -E 's/^### //' | sort -V || true
     ;;
 
   search)
@@ -49,7 +65,7 @@ def score(text, heading):
 
 entries = []
 # Lessons: one entry per "### L-NNN" block, printed in full.
-for f in sorted(d.glob("*.md")):
+for f in sorted(p for p in d.rglob("*.md") if "playbooks" not in p.relative_to(d).parts):
     for block in re.split(r"(?m)^(?=### L-\d+)", f.read_text()):
         if block.startswith("### L-"):
             s = score(block, block.split("\n")[0])
@@ -85,76 +101,117 @@ PY
   propose)
     f="${1:-}"; [ -f "$f" ] || { echo "usage: lessons.sh propose <proposals.json>" >&2; exit 2; }
     k="$(kit_repo)" || { echo "LESSONS FAILED: agent-kit repo not reachable. Attach skylaryoshimitsu-blip/agent-kit to this session (mid-session is fine), then rerun." >&2; exit 1; }
+    kit="$(repo_name "$k")"
 
-    # Client safety: block lessons that mention the client's name, repo, or domain.
-    prof="$PROJECT_DIR/agent-profile.yaml"
-    if [ -f "$prof" ] && grep -qE '^\s*type:\s*client' "$prof"; then
-      terms="$(grep -E '^\s*(name|display_name|github|production_url):' "$prof" | sed -E 's/^[^:]+:\s*//; s/#.*//; s/["'"'"']//g' \
-        | tr '/' '\n' | sed -E 's#^https?:##; s/^\s+|\s+$//g' | grep -vE '^$|^(main|none)$' | awk 'length($0)>=4' | sort -u)"
-      hits="$(printf '%s\n' "$terms" | while read -r t; do [ -n "$t" ] && grep -qiF -- "$t" "$f" && echo "$t"; done)"
-      if [ -n "$hits" ]; then
-        echo "LESSONS BLOCKED: proposals mention client details: $(echo $hits). Generalize them and rerun." >&2
-        exit 1
-      fi
-    fi
+    # Every checkout this session can see, and every repo its log says it worked in.
+    checkouts="$(for d in "$PROJECT_DIR" "$(dirname "$PROJECT_DIR")"/*/; do
+      [ -e "$d/.git" ] && printf '%s\t%s\n' "$(repo_name "$d")" "${d%/}"; done
+      jq -r '.repo // empty | . + "\t"' "$SESSION_LOG" 2>/dev/null | sort -u)"
+    # Which run a lesson came from. Koliseum can match it; to anyone else it says nothing.
+    run="${CLAUDE_CODE_REMOTE_SESSION_ID:-}"; run="${run#cse_}"; run="${run#session_}"
+    [ -n "$run" ] && run="$(printf '%s' "$run" | sha256sum | cut -c1-12)"
 
-    stem="$(date -u +%Y-%m-%d)-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-    out="$(python3 - "$k/lessons" "$f" <<'PY'
-import json, re, sys, pathlib
-d, props = pathlib.Path(sys.argv[1]), json.load(open(sys.argv[2]))
-ids = [int(m) for p in d.rglob("*.md") for m in re.findall(r"(?m)^### L-(\d+)", p.read_text())]
-n = max(ids, default=0)
-added = []
+    entries="$(CHECKOUTS="$checkouts" RUN="$run" python3 - "$f" <<'PY'
+import json, os, pathlib, re, sys
+
+def stop(why):
+    print(why, file=sys.stderr); sys.exit(1)
+
+try:
+    props = json.load(open(sys.argv[1]))
+    assert isinstance(props, list) and props
+except Exception:
+    stop("LESSONS FAILED: the proposals file must be a JSON list with at least one lesson.")
+
+# Names that would tell which project a lesson came from. These three are the kit's own tools.
+OWN = {"agent-kit", "agent-reports", "koliseum"}
+terms = set()
+for line in os.environ["CHECKOUTS"].splitlines():
+    repo, _, folder = line.partition("\t")
+    name = repo.rsplit("/", 1)[-1]
+    if name.lower() in OWN:
+        continue
+    terms.add(name)
+    prof = pathlib.Path(folder or "/nonexistent") / "agent-profile.yaml"
+    if prof.is_file():
+        for v in re.findall(r"(?m)^\s*(?:project_id|name|display_name|github|production_url):[ \t]*([^#\n]+)", prof.read_text()):
+            v = re.sub(r"^https?://", "", v.strip().strip("\"'")).rstrip("/")
+            terms.update(v.split("/"))
+terms = {t for t in terms if len(t) >= 4 and t.lower() not in OWN | {"main", "none"}}
+# "Acme-App" is also found written "acme app".
+patterns = [(t, r"(?<![a-z0-9])" + r"[-_ ]?".join(map(re.escape, re.split(r"[-_ ]+", t))) + r"(?![a-z0-9])") for t in sorted(terms)]
+patterns += [
+    ("an address of a project", r"\.vercel\.app\b|\.supabase\.co\b|github\.com/(?!skylaryoshimitsu-blip/agent-kit\b)[\w.-]+/[\w.-]+"),
+    ("an email address", r"[\w.+-]+@[\w-]+\.[a-z]{2,}"),
+    ("something that looks like a key", r"\b(?:sk|pk|rk)[-_][\w-]{16,}|\bgh[pousr]_\w{20,}|\bgithub_pat_\w+|\bsb[ps]?_\w{20,}|\beyJ[\w-]{20,}|\bAKIA[A-Z0-9]{12,}"),
+]
+
+out = []
 for p in props:
-    kind = "working-style" if p.get("type") == "working-style" else "fixes"
-    n += 1
-    lid = f"L-{n:03d}"
-    labels = ("When", "Why", "Do") if kind == "working-style" else ("Symptom", "Root cause", "Fix")
-    entry = (f"\n### {lid} · {p['title'].strip()}\n"
-             f"- **{labels[0]}:** {p['symptom'].strip()}\n"
-             f"- **{labels[1]}:** {p['cause'].strip()}\n"
-             f"- **{labels[2]}:** {p['fix'].strip()}\n"
-             f"- **Source:** {p.get('source', '').strip()}\n")
-    with open(d / f"{kind}.md", "a") as fh:
-        fh.write(entry)
-    added.append({"id": lid, "type": kind, **p})
-print(json.dumps(added))
+    style = p.get("type") == "working-style"
+    t = {k: " ".join(str(p.get(k) or "").split()) for k in ("title", "symptom", "cause", "fix", "source")}
+    missing = [k for k in ("title", "symptom", "cause", "fix") if not t[k]]
+    if missing:
+        stop(f"LESSONS FAILED: a lesson has no {', '.join(missing)}. Nothing was sent.")
+    text = "\n".join(t.values())
+    hits = [n for n, rx in patterns if re.search(rx, text, re.I)]
+    if hits:
+        stop(f"LESSONS BLOCKED: \"{t['title']}\" mentions: {', '.join(hits)}. agent-kit is public. Generalize it and rerun. Nothing was sent.")
+    labels = ("When", "Why", "Do") if style else ("Symptom", "Root cause", "Fix")
+    source = " · ".join(x for x in (t["source"], os.environ["RUN"] and f"run {os.environ['RUN']}") if x)
+    body = "".join(f"- **{l}:** {t[k]}\n" for l, k in zip(labels, ("symptom", "cause", "fix")))
+    out.append({"kind": "working-style" if style else "fixes", "title": t["title"], "body": f"{body}- **Source:** {source}\n"})
+print(json.dumps(out))
 PY
 )" || exit 1
-    mkdir -p "$PROJECT_DIR/.agent"; printf '%s\n' "$out" > "$PROJECT_DIR/.agent/lessons-proposed.json"
 
-    cur="$(git -C "$k" rev-parse --abbrev-ref HEAD)"
-    if [ "$k" = "$PROJECT_DIR" ]; then
-      branch="$cur"            # in the kit repo itself: commit on the session's branch
-    else
-      branch="lessons/$stem"
-      git -C "$k" checkout -q -b "$branch"
-    fi
-    git -C "$k" add lessons
-    git -C "$k" commit -qm "Propose lessons: $(printf '%s' "$out" | jq -r 'map(.id + " " + .title) | join("; ")')" || exit 1
-    if git -C "$k" push -q -u origin "$branch" 2>/dev/null; then :
-    elif [ "$k" != "$PROJECT_DIR" ] && git -C "$k" push -q origin "HEAD:refs/heads/$(branch_name)" 2>/dev/null; then
-      branch="$(branch_name)"
-    else
-      echo "LESSONS FAILED: could not push lessons branch to agent-kit" >&2; exit 1
-    fi
-    [ "$k" != "$PROJECT_DIR" ] && git -C "$k" checkout -q "$cur"
-    echo "Proposed $(printf '%s' "$out" | jq length) lesson(s) on agent-kit branch: $branch"
-    echo "Next: open a PR on skylaryoshimitsu-blip/agent-kit from $branch into main, then run: lessons.sh announce <pr-url>"
+    git -C "$k" fetch -q origin main || { echo "LESSONS FAILED: could not fetch agent-kit" >&2; exit 1; }
+    # Numbers in use: on main, and on the branches of lessons still waiting or turned down.
+    last="$({ git -C "$k" grep -hoE '^### L-[0-9]+' FETCH_HEAD -- lessons
+      git -C "$k" ls-remote origin 'refs/heads/claude/lesson-*'; } | sed -E 's/.*-0*([0-9]+)$/\1/' | sort -n | tail -1)"
+    base="$(git -C "$k" rev-parse FETCH_HEAD)"
+    tmp="$(mktemp -d)"
+    trap 'git -C "$k" worktree remove --force "$tmp/w" 2>/dev/null; rm -rf "$tmp"' EXIT
+    git -C "$k" worktree add -q --detach "$tmp/w" "$base" || exit 1
+
+    n="${last:-0}"; failed=0
+    while IFS= read -r e; do
+      title="$(jq -r .title <<<"$e")"; kind="$(jq -r .kind <<<"$e")"; branch=""
+      for _ in 1 2 3 4 5; do
+        n=$((n + 1)); id="$(printf 'L-%03d' "$n")"
+        git -C "$tmp/w" checkout -q --detach "$base" && mkdir -p "$tmp/w/lessons/$kind"
+        printf '### %s · %s\n%s\n' "$id" "$title" "$(jq -r .body <<<"$e")" > "$tmp/w/lessons/$kind/$id.md"
+        git -C "$tmp/w" add lessons && git -C "$tmp/w" commit -qm "Lesson $id: $title" || break
+        # Refused when another session has just taken this number: the branch is there already.
+        if err="$(git -C "$tmp/w" push -q origin "HEAD:refs/heads/claude/lesson-${id#L-}" 2>&1)"; then branch="claude/lesson-${id#L-}"; break; fi
+        case "$err" in *rejected*fetch\ first*|*rejected*non-fast-forward*|*rejected*already\ exists*) ;; *) break ;; esac
+      done
+      if [ -z "$branch" ]; then
+        echo "LESSONS FAILED: \"$title\" was not sent. ${err:-}" >&2; failed=1; continue
+      fi
+      url="$(gh api "repos/$kit/pulls" -f title="Lesson $id: $title" -f head="$branch" -f base=main \
+        -f body="$(jq -r .body <<<"$e")" -q .html_url 2>/dev/null)"
+      case "$url" in https://*) ;; *)
+        echo "LESSONS: $id is on branch $branch, but its PR could not be opened. Don't rerun propose. Open a PR on $kit from $branch into main titled \"Lesson $id: $title\", then run: lessons.sh announce <pr-url> $id" >&2
+        failed=1; continue ;;
+      esac
+      echo "Suggested $id: $title"
+      echo "  $url"
+      post_lesson "$id" "$title" "$(jq -r .body <<<"$e")" "$url"
+    done < <(jq -c '.[]' <<<"$entries")
+    [ "$failed" = 0 ] && echo "Golden approves or rejects each one on Koliseum's Home. Never merge them."
+    exit "$failed"
     ;;
 
   announce)
-    url="${1:-}"; [ -z "$url" ] && { echo "usage: lessons.sh announce <pr-url>" >&2; exit 2; }
-    p="$PROJECT_DIR/.agent/lessons-proposed.json"; [ -f "$p" ] || { echo "no proposals found" >&2; exit 1; }
-    jq -c '.[]' "$p" | while read -r l; do
-      post lessons "💡 **Lesson proposal $(jq -r .id <<<"$l")** ($(jq -r .type <<<"$l")) — $(jq -r .title <<<"$l")
-**$( [ "$(jq -r .type <<<"$l")" = working-style ] && echo When || echo Symptom ):** $(jq -r .symptom <<<"$l")
-**$( [ "$(jq -r .type <<<"$l")" = working-style ] && echo Why || echo 'Root cause' ):** $(jq -r .cause <<<"$l")
-**$( [ "$(jq -r .type <<<"$l")" = working-style ] && echo Do || echo Fix ):** $(jq -r .fix <<<"$l")
-Approve = merge the PR · Edit = edit it in the PR · Reject = delete it from the PR (or close the PR)
-$url"
-    done
+    url="${1:-}"; id="${2:-}"; [ -n "$id" ] || { echo "usage: lessons.sh announce <pr-url> <id>" >&2; exit 2; }
+    k="$(kit_repo)" && git -C "$k" fetch -q origin "claude/lesson-${id#L-}" || { echo "no lesson branch for $id" >&2; exit 1; }
+    file="$(git -C "$k" ls-tree -r --name-only FETCH_HEAD lessons | grep -E "/$id\.md$")"
+    [ -n "$file" ] || { echo "no lesson $id on its branch" >&2; exit 1; }
+    text="$(git -C "$k" show "FETCH_HEAD:$file")"
+    head="$(head -1 <<<"$text")"
+    post_lesson "$id" "${head#*· }" "$(tail -n +2 <<<"$text")" "$url"
     ;;
 
-  *) sed -n '2,14p' "$0"; exit 2 ;;
+  *) sed -n '2,11p' "$0"; exit 2 ;;
 esac

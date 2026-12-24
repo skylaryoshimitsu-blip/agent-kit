@@ -77,7 +77,7 @@ Set in Claude Code's environment settings, never in a repo:
   more repos starts in a parent folder, and the kit's hooks don't load there (no
   measured time, no automatic #logs messages).
 - When `/report` needs `agent-reports` (or a lesson PR needs `agent-kit`), the agent
-  attaches it mid-session, then runs `report.sh archive` (or reruns `lessons.sh propose`).
+  attaches it mid-session, then runs `report.sh archive` (or `lessons.sh propose` again, if it said the repo was not reachable).
   The report itself has already posted to #reports, so it is never posted twice.
 
 Optional overrides (defaults work for most setups):
