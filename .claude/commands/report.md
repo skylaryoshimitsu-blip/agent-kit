@@ -31,11 +31,11 @@ Otherwise, write the session report:
    - `cost_usd`: only if the `get_session` tool is available. Call it without a session id and use `external_metadata.usage.cost_usd`. Otherwise leave it out; never estimate.
 6. **Lessons** (Section 12). If this session produced anything worth remembering — a solved bug, a correction from Golden, a rejected plan, a failed verification — write `.agent/lessons-input.json`:
    ```json
-   [{"type": "fixes", "title": "...", "symptom": "...", "cause": "...", "fix": "...", "source": "<project> /fix (date)"}]
+   [{"type": "fixes", "title": "...", "symptom": "...", "cause": "...", "fix": "...", "source": "/fix (date)"}]
    ```
    (`"type": "working-style"` for how Golden wants things done: symptom = when it comes up, cause = why, fix = what to do.)
-   - General enough to help on any project. For client work: no client names, code, data, repos, or URLs.
+   - General enough to help on any project. agent-kit is public: no names, code, data, repos, or URLs of the project it came from.
    - Check `lessons.sh search` first; don't propose a duplicate of an existing lesson.
-   Then run `bash <hooks>/lessons.sh propose .agent/lessons-input.json`, open a PR on `skylaryoshimitsu-blip/agent-kit` from the branch it prints into `main` (title: "Lessons: <ids>"), and run `bash <hooks>/lessons.sh announce <pr-url>`. Never merge it — Golden approves by merging, edits in the PR, or rejects by deleting entries / closing it.
+   Then run `bash <hooks>/lessons.sh propose .agent/lessons-input.json`. It pushes each lesson to agent-kit, opens a PR for each and posts it to #lessons; if Golden asked to approve every push, show them the lessons first. Never merge them: Golden approves or rejects each one on Koliseum's Home or on GitHub.
    If nothing is worth a lesson, skip this step and say so.
 7. In the report's "next" items, note any lesson that was applied this session (by ID).
