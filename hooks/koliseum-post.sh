@@ -31,7 +31,7 @@ status="${3:-}"
 [ -n "${KOLISEUM_INGEST_SECRET:-}" ] || exit 0
 [ -n "$action" ] && [ -n "$sid" ] || exit 0
 
-url="${KOLISEUM_INGEST_URL:-https://zhdkftiljrajirtqcshi.supabase.co/functions/v1/agent-ingest}"
+url="${KOLISEUM_INGEST_URL:-$KOLISEUM_INGEST_DEFAULT}"
 main_repo="$(repo_name)"
 result="$(state_get "$sid" result)"
 printf '%s' "$result" | jq -e . >/dev/null 2>&1 || result='{}'
@@ -70,7 +70,7 @@ send() {
   payload="$(printf '%s' "$work" | jq -c \
     --arg a "$act" --arg s "$sid" --arg repo "$repo" --arg main "$main_repo" \
     --arg b "$branch" --arg h "$head" --arg status "$status" \
-    --arg cloud "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" --argjson result "$result" --argjson times "$times" '
+    --arg stopped "$(state_get "$sid" stopped)" --arg cloud "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" --argjson result "$result" --argjson times "$times" '
     map(select(.repo==$repo)) as $mine
     | ($mine | map(select(.type=="commit"))) as $commits
     | ($mine | map(select(.type=="pr_opened") | .url) | unique
@@ -87,7 +87,7 @@ send() {
     + (if $a != "close" then {} else $times +
         {status: $status,
          summary: ($result.summary // (
-           (["Ended without a written summary."]
+           ([if $stopped != "" then "Stopped from Koliseum." else "Ended without a written summary." end]
             + ($commits[-4:] | map("Commit: " + (.subject // .sha)))
             + (if ($prs | length) > 0
                then ["PRs opened: " + ($prs | map("#" + (.number | tostring)) | join(", "))]

@@ -2,11 +2,16 @@
 # PostToolUse hook (all tools):
 #  - announces the session in #logs on its first tool use
 #  - posts commits (detected by HEAD changing), pushes, and opened PRs
+#  - ends the turn when Golden pressed Stop on this session in Koliseum
 source "$(dirname "$0")/lib.sh"
+# Claude Code reads the stop from stdout, so nothing else may print there.
+exec 3>&1 1>/dev/null
 
 input="$(cat)"
 sid="$(printf '%s' "$input" | jq -r '.session_id // "unknown"')"
 tool="$(printf '%s' "$input" | jq -r '.tool_name // ""')"
+# Last, whichever way this script ends, so the action just finished is recorded first.
+trap 'koliseum_stop_if_asked "$sid" >&3' EXIT
 
 # Log each PR once per session, under the repo in its URL. All are logged before
 # anything is sent, so a slow network can't lose one to the hook's time limit.
