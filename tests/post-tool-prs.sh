@@ -38,6 +38,7 @@ $gh/o/s.x/pull/2" "$gh/o/r/pull/1 $gh/o/s.x/pull/2"
 check "two with gh api, repo in a loop variable" 'for r in o/r o/s; do gh api "repos/$r/pulls" -f title=a; done' \
   "$gh/o/r/pull/1
 $gh/o/s/pull/2" "$gh/o/r/pull/1 $gh/o/s/pull/2"
+check "one with gh api, repo typed in another letter case" "${api/o\/r/O\/R}" "$(json 1)" "$gh/o/r/pull/1"
 check "gh pr create plus gh api" "$create; $api" "$gh/o/s/pull/1
 $gh/o/r/pull/2" "$gh/o/s/pull/1 $gh/o/r/pull/2"
 check "same URL printed twice" "$create" "$gh/o/r/pull/1

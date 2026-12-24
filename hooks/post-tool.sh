@@ -143,7 +143,8 @@ done <<< "$(printf '%s' "$cmd" | tr '\n' ' ' | awk '{ gsub(/gh api/, "\n&"); pri
 pr_patterns="$(printf '%s\n' "$pr_patterns" | grep . | paste -sd'|' -)"
 if [ -n "$pr_patterns" ]; then
   # A PR's own title and description can link to other PRs, so leave them out.
+  # GitHub accepts a repo name in any letter case and answers with its own spelling.
   record_prs "$sid" "$(printf '%s' "$out" | sed -E 's/"(title|body)": *"([^"\\]|\\.)*"//g' \
-    | grep -oE "https://github\.com/($pr_patterns)/pull/[0-9]+" | awk '!seen[$0]++')"
+    | grep -oiE "https://github\.com/($pr_patterns)/pull/[0-9]+" | awk '!seen[$0]++')"
 fi
 exit 0
