@@ -142,7 +142,7 @@ def session_facts(now=None):
 
 # ---------- rendering ----------
 TIME_NOTE = ("Agent run time: time the AI agent spent working on requests. "
-             "Hands-on time: time between the agent finishing and Golden's next message "
+             "Hands-on time: time between the agent finishing and Tahj's next message "
              "(reviewing, testing, approving), excluding gaps over 15 minutes. "
              "Both are measured automatically from session timestamps.")
 
@@ -166,7 +166,7 @@ def discord_text(r):
     links = [f"{l['label']}: {l['url']}" for l in r.get("links", [])]
     section("Proof", links)
     lines.append("**Time**")
-    lines.append(f"• Hands-on (Golden): {fmt_dur(r['hands_on_seconds'])}")
+    lines.append(f"• Hands-on (Tahj): {fmt_dur(r['hands_on_seconds'])}")
     lines.append(f"• Agent run time: {fmt_dur(r['agent_seconds'])}")
     lines.append("")
     section("Next session", r.get("next", []))
@@ -227,7 +227,7 @@ def build(report_path):
         ("In progress", r.get("in_progress", [])),
         ("Needs input / blocked", r.get("blocked", [])),
         ("Proof", [f"{l['label']}: {l['url']}" for l in r.get("links", [])]),
-        ("Time", [f"Hands-on (Golden): {fmt_dur(r['hands_on_seconds'])}",
+        ("Time", [f"Hands-on (Tahj): {fmt_dur(r['hands_on_seconds'])}",
                   f"Agent run time: {fmt_dur(r['agent_seconds'])}"]),
         ("Next session", r.get("next", [])),
     ]
@@ -261,7 +261,7 @@ def weekly(date_str=None):
     open_items = rows[-1].get("in_progress", []) + rows[-1].get("blocked", []) if rows else []
     week_label = f"Week of {monday.strftime('%b %-d')} – {(sunday_end - timedelta(days=1)).strftime('%b %-d, %Y')}"
     target = prof["hours_per_week"]
-    time_lines = [f"Hands-on (Golden): {fmt_dur(hands)}", f"Agent run time: {fmt_dur(agent)}",
+    time_lines = [f"Hands-on (Tahj): {fmt_dur(hands)}", f"Agent run time: {fmt_dur(agent)}",
                   f"Sessions: {len(rows)}" + (f" ({unmeasured} without measured time)" if unmeasured else "")]
     if target:
         time_lines.insert(1, f"Contract target: {target:g}h per week (hands-on so far: {hands / 3600:.1f}h)")
