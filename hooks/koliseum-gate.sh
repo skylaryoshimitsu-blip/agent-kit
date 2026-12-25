@@ -28,7 +28,7 @@ ${title}${detail:+
 ${detail}}"
 
 # 1) Record the gate in Koliseum (if configured), to get the approval id.
-aid=""
+aid=""; wanted=true
 if [ -n "${KOLISEUM_INGEST_SECRET:-}" ]; then
   ingest_url="${KOLISEUM_INGEST_URL:-https://zhdkftiljrajirtqcshi.supabase.co/functions/v1/agent-ingest}"
   payload="$(jq -cn --arg repo "$repo" --arg gt "$gate_type" --arg t "$title" --arg d "$detail" \
@@ -38,11 +38,13 @@ if [ -n "${KOLISEUM_INGEST_SECRET:-}" ]; then
     -H "x-ingest-secret: $KOLISEUM_INGEST_SECRET" \
     --data-binary "$payload" 2>/dev/null)"
   aid="$(printf '%s' "$resp" | jq -r '.approval_id // empty' 2>/dev/null)"
+  # The owner can switch approvals off for Discord; Koliseum then shows them alone.
+  [ -n "$aid" ] && wanted="$(printf '%s' "$resp" | jq -r '.discord | tostring' 2>/dev/null)"
 fi
 
 # 2) Post the gate. Buttons via the bot when we can; plain webhook otherwise.
 posted_with_buttons=""
-if [ -n "${DISCORD_BOT_TOKEN:-}" ] && [ -n "${DISCORD_APPROVALS_CHANNEL_ID:-}" ] && [ -n "$aid" ]; then
+if [ "$wanted" != false ] && [ -n "${DISCORD_BOT_TOKEN:-}" ] && [ -n "${DISCORD_APPROVALS_CHANNEL_ID:-}" ] && [ -n "$aid" ]; then
   body="$(jq -cn --arg content "$content" --arg aid "$aid" '{
     content: $content,
     components: [ { type: 1, components: [
@@ -60,8 +62,9 @@ if [ -n "${DISCORD_BOT_TOKEN:-}" ] && [ -n "${DISCORD_APPROVALS_CHANNEL_ID:-}" ]
 fi
 
 # Fallback: plain webhook post (also covers a failed bot post).
-if [ -z "$posted_with_buttons" ]; then
-  post approvals "$content"
+if [ "$wanted" != false ] && [ -z "$posted_with_buttons" ]; then
+  # Koliseum keeps the gate itself, so this copy is only for Discord.
+  post approvals ${aid:+--discord-only} "$content"
 fi
 
 if [ -n "$aid" ]; then

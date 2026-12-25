@@ -24,7 +24,9 @@ record_prs() {
     new="$new $url"
   done
   [ -n "$new" ] || return 0
-  for url in $new; do post logs "🔀 PR opened: $url"; done
+  for url in $new; do
+    post logs --repo "$(printf '%s' "$url" | sed -E 's#https://github\.com/([^/]+/[^/]+)/pull/.*#\1#')" "🔀 PR opened: $url"
+  done
   koliseum_update "$sid"
 }
 
@@ -79,7 +81,7 @@ while IFS= read -r dir; do
     if [ -n "$prev_head" ] || [ "$age" -le 120 ]; then
       subj="$(git -C "$dir" log -1 --format=%s 2>/dev/null)"
       log_event "commit" "$sid" "$(jq -cn --arg sha "$cur_head" --arg b "$br" --arg s "$subj" --arg repo "$repo" '{sha:$sha, branch:$b, subject:$s, repo:$repo}')"
-      post logs "📝 Committed \`$cur_head\` on \`$br\` (\`$repo\`) — $subj"
+      post logs --repo "$repo" "📝 Committed \`$cur_head\` on \`$br\` (\`$repo\`) — $subj"
       koliseum_update "$sid"
     fi
   fi
@@ -91,7 +93,7 @@ while IFS= read -r dir; do
   if [ -n "$ran_push" ] && [ -n "$prev_up" ] && [ "$cur_up" != "$prev_up" ] && [ -n "$cur_up" ] \
      && ! printf '%s' "$out" | grep -qE -- '->'; then
     log_event "push" "$sid" "$(jq -cn --arg sha "$cur_up" --arg b "$br" --arg repo "$repo" '{sha:$sha, branch:$b, repo:$repo}')"
-    post logs "⬆️ Pushed \`$cur_up\` to \`$br\` (\`$repo\`)"
+    post logs --repo "$repo" "⬆️ Pushed \`$cur_up\` to \`$br\` (\`$repo\`)"
     koliseum_update "$sid"
   fi
   [ -n "$cur_up" ] && state_set "$sid" "upstream$key" "$cur_up"
@@ -110,7 +112,7 @@ if [ -n "$ran_push" ]; then
       sha="$(git -C "${dir:-$PROJECT_DIR}" rev-parse --short "$rb" 2>/dev/null)"
       [ -n "$sha" ] || sha="$(head_sha "${dir:-$PROJECT_DIR}")"
       log_event "push" "$sid" "$(jq -cn --arg sha "$sha" --arg b "$rb" --arg repo "$repo" '{sha:$sha, branch:$b, repo:$repo}')"
-      post logs "⬆️ Pushed \`$sha\` to \`$rb\` (\`$repo\`)"
+      post logs --repo "$repo" "⬆️ Pushed \`$sha\` to \`$rb\` (\`$repo\`)"
     done <<< "$pushed"
     koliseum_update "$sid"
   elif printf '%s' "$pout" | grep -qE 'rejected|error: failed to push|denied|Authentication failed|could not read|returned error: 4[0-9][0-9]'; then

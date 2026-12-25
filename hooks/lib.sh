@@ -118,7 +118,7 @@ koliseum_stop_if_asked() {
     fi
     [ "$answer" = true ] || return 0
     state_set "$sid" stopped 1
-    post logs "🛑 **Stopped from Koliseum** — \`$(repo_name)\`" >/dev/null
+    post logs --kind agents "🛑 **Stopped from Koliseum** — \`$(repo_name)\`" >/dev/null
   fi
   koliseum_close "$sid" cancelled
   jq -cn '{continue:false, stopReason:"Golden stopped this session from Koliseum. It stays stopped. To carry on, use Ask for changes or start another agent there."}'
