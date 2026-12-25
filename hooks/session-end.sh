@@ -19,7 +19,7 @@ if [ -n "$start" ]; then
 fi
 
 log_event "session_end" "$sid" "$(jq -cn --arg d "$dur" '{duration: $d}')"
-post logs "🔴 **Session ended** — \`$(repo_name)\`
+post logs --kind agents "🔴 **Session ended** — \`$(repo_name)\`
 $(now_human) · duration $dur · $commits commit(s)"
 # Close the run in Koliseum, unless /report already did. A saved result wins;
 # otherwise a session cut off mid-answer is cancelled, and one that finished its

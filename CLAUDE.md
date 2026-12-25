@@ -193,6 +193,8 @@ At session end, produce a session report (see `/report`):
 
 - **You can post to Discord.** Use `hooks/discord-post.sh <logs|approvals|reports|lessons> "message"`
   (the exact path is printed at session start). Never say you have no way to post to Discord.
+- Every post is also kept in Koliseum (Reports and Log pages), where Golden can switch each kind
+  off for Discord. Post as usual either way; the script checks the switch.
 - Automatic (hooks): session start/end, commits, pushes, PRs → #logs.
 - You post yourself: plans, gate requests (#approvals), verification proof, raw errors (#logs),
   reports (#reports), lesson proposals (#lessons).

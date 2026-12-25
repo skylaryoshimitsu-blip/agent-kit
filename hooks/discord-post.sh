@@ -4,6 +4,13 @@
 # Usage:  hooks/discord-post.sh <logs|approvals|reports|lessons|team> [--mention <discord user id>] "message"
 #         echo "message" | hooks/discord-post.sh logs
 #
+# With KOLISEUM_INGEST_SECRET set, Koliseum keeps the message too (never one to
+# `team`) and says whether the owner wants that kind in Discord. No answer means yes.
+#   --kind <approvals|agents|alerts|reports|lessons|log>  which switch covers it;
+#                    by default the one named like the channel
+#   --repo <o/n>     the repo it is about; by default the one of the current folder
+#   --discord-only   Koliseum already has it
+#
 # Webhook URLs come from env vars (never from the repo):
 #   DISCORD_LOG_WEBHOOK, DISCORD_APPROVALS_WEBHOOK,
 #   DISCORD_REPORTS_WEBHOOK, DISCORD_LESSONS_WEBHOOK,
@@ -17,11 +24,14 @@ set -u
 
 channel="${1:-logs}"
 shift || true
-file=""; mention=""
+file=""; mention=""; kind=""; repo=""; keep=1
 while :; do
   case "${1:-}" in
     --file) file="${2:-}"; shift 2 || true ;;
     --mention) mention="${2:-}"; shift 2 || true ;;
+    --kind) kind="${2:-}"; shift 2 || true ;;
+    --repo) repo="${2:-}"; shift 2 || true ;;
+    --discord-only) keep=""; shift ;;
     *) break ;;
   esac
 done
@@ -49,6 +59,24 @@ redacted="$(printf '%s' "$msg" | sed -E \
   -e 's/(Bearer|bearer)[[:space:]]+[A-Za-z0-9._~+\/-]{16,}=*/\1 [REDACTED]/g' \
   -e 's/(postgres(ql)?:\/\/[^:[:space:]]+:)[^@[:space:]]+@/\1[REDACTED]@/g' \
   -e 's/([A-Za-z0-9_]*([Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss])[A-Za-z0-9_]*[[:space:]]*[=:][[:space:]]*)[^[:space:]"'"'"']+/\1[REDACTED]/g')"
+
+wanted=1
+if [ -n "$keep" ] && [ "$channel" != team ] && [ -n "${KOLISEUM_INGEST_SECRET:-}" ] && [ "${DRY_RUN:-0}" != 1 ]; then
+  [ -n "$kind" ] || kind="${channel/#logs/log}"
+  [ -n "$repo" ] || for d in "$PWD" "${CLAUDE_PROJECT_DIR:-$PWD}"; do
+    repo="$(git -C "$d" remote get-url origin 2>/dev/null | sed -E 's#(\.git)?/?$##; s#.*[/:]([^/]+/[^/]+)$#\1#')"
+    [ -z "$repo" ] || break
+  done
+  pdf=/dev/null
+  case "$file" in *.pdf) [ -f "$file" ] && pdf="$file" ;; esac
+  answer="$(base64 < "$pdf" | tr -d '\n' \
+    | jq -Rs --arg k "$kind" --arg r "$repo" --arg b "${redacted:-Attached: $(basename "$file")}" \
+        '{action:"notice", kind:$k, repo:$r, body:$b} + (if . == "" then {} else {pdf:.} end)' \
+    | curl -fsS -m 8 -X POST "${KOLISEUM_INGEST_URL:-https://zhdkftiljrajirtqcshi.supabase.co/functions/v1/agent-ingest}" \
+        -H 'content-type: application/json' -H "x-ingest-secret: $KOLISEUM_INGEST_SECRET" --data-binary @- 2>/dev/null \
+    | jq -r '.discord | tostring' 2>/dev/null)"
+  [ "$answer" != false ] || wanted=""
+fi
 
 # Discord's limit is 2000 characters; keep a margin.
 if [ "${#redacted}" -gt 1900 ]; then
@@ -88,7 +116,9 @@ send_to() {  # send_to <url> <label>
   fi
 }
 
-if [ -z "$url" ]; then
+if [ -z "$wanted" ]; then
+  echo "discord-post: kept in Koliseum; '$kind' is switched off for Discord there" >&2
+elif [ -z "$url" ]; then
   echo "discord-post: webhook for '$channel' not set; message not sent" >&2
 else
   send_to "$url" "$channel"

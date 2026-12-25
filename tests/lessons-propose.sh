@@ -4,6 +4,7 @@
 # agent-kit is a throwaway repo here and gh and curl are stand-ins; nothing leaves this machine.
 # Usage: bash tests/lessons-propose.sh
 kit="$(cd "$(dirname "$0")/.." && pwd)"
+unset KOLISEUM_INGEST_SECRET  # Discord alone here; tests/discord-post-koliseum.sh covers both
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 fails=0
 shopt -s lastpipe   # so `... | propose` can set $out and $code
