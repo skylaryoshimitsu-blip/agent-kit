@@ -30,5 +30,6 @@ if [ -z "$status" ]; then
   last="$(jq -r --arg s "$sid" 'select((.type=="prompt" or .type=="turn_end") and .session==$s) | .type' "$SESSION_LOG" 2>/dev/null | tail -1)"
   [ "$last" = prompt ] && status=cancelled || status=succeeded
 fi
+keep_transcript "$sid" "$input"
 koliseum_close "$sid" "$status"
 exit 0

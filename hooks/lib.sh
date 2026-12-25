@@ -43,6 +43,12 @@ upstream_sha() { git -C "${1:-$PROJECT_DIR}" rev-parse --short '@{u}' 2>/dev/nul
 state_get() { cat "$AGENT_DIR/state-$1-$2" 2>/dev/null; }
 state_set() { printf '%s' "$3" > "$AGENT_DIR/state-$1-$2" 2>/dev/null; }
 
+# Remember where Claude Code keeps this session's transcript: its cost is read from there.
+keep_transcript() {
+  local path; path="$(printf '%s' "$2" | jq -r '.transcript_path // empty')"
+  [ -z "$path" ] || state_set "$1" transcript "$path"
+}
+
 # Post "Session started" once, at the session's first real action.
 # Background helper sessions never use tools, so they never get announced.
 announce_if_needed() {
