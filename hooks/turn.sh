@@ -10,7 +10,7 @@ kind="${1:-}"
 input="$(cat)"
 sid="$(printf '%s' "$input" | jq -r '.session_id // "unknown"')"
 case "$kind" in
-  prompt|turn_end) log_event "$kind" "$sid" ;;
+  prompt|turn_end) log_event "$kind" "$sid"; keep_transcript "$sid" "$input" ;;
   *) exit 0 ;;
 esac
 if [ "$kind" = turn_end ] && [ -n "$(state_get "$sid" result_pending)" ]; then

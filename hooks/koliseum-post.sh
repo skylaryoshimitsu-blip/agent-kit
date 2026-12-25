@@ -59,6 +59,16 @@ if [ "$action" = close ]; then
   [ -n "$times" ] || times='{}'
 fi
 
+# What the session has used so far. The figure given to koliseum-finish.sh is from the end
+# of an earlier turn, so the larger of the two is the later one.
+cost=null
+if [ "$action" != open ]; then
+  used="$(python3 "$HOOK_DIR/session_cost.py" "$(state_get "$sid" transcript)" 2>/dev/null)"
+  cost="$(printf '%s' "$result" | jq -c --arg used "$used" \
+    '[.cost_usd, ($used | tonumber? // null)] | max' 2>/dev/null)"
+  [ -n "$cost" ] || cost=null
+fi
+
 repos="$main_repo"
 if [ "$action" != "open" ]; then
   repos="$(printf '%s' "$work" | jq -r --arg r "$main_repo" --arg since "$(state_get "$sid" koliseum_closed_at)" \
@@ -75,7 +85,7 @@ send() {
   payload="$(printf '%s' "$work" | jq -c \
     --arg a "$act" --arg s "$sid" --arg repo "$repo" --arg main "$main_repo" \
     --arg b "$branch" --arg h "$head" --arg status "$status" \
-    --arg stopped "$(state_get "$sid" stopped)" --arg cloud "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" --argjson result "$result" --argjson times "$times" '
+    --arg stopped "$(state_get "$sid" stopped)" --arg cloud "${CLAUDE_CODE_REMOTE_SESSION_ID:-}" --argjson result "$result" --argjson times "$times" --argjson cost "$cost" '
     map(select(.repo==$repo)) as $mine
     | ($mine | map(select(.type=="commit"))) as $commits
     | ($mine | map(select(.type=="pr_opened") | .url) | unique
@@ -100,10 +110,9 @@ send() {
             + (if ($commits | length) == 0 and ($prs | length) == 0
                then ["No commits or PRs were made in this repo."] else [] end)
            ) | join("\n")))}
-        # Cost covers the whole session, so it goes on one run only.
-        + (if $repo == $main and $result.cost_usd != null
-           then {cost_usd: $result.cost_usd} else {} end)
       end)
+    # Cost covers the whole session, so it goes on one run only.
+    + (if $repo == $main and $cost != null then {cost_usd: $cost} else {} end)
   ' 2>/dev/null)"
   [ -n "$payload" ] || return 0
   curl -fsS -m 6 -X POST "$url" \
