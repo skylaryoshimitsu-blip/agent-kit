@@ -78,6 +78,29 @@ in_hours() {
   fi
 }
 
+# --- one copy at a time ----------------------------------------------------
+# Two copies of the same watcher overwrite each other's state file. The lock holds the
+# owner's PID; one left by a copy that has died is taken over.
+LOCK="$STATE_DIR/$NAME.lock"
+lock_owner_alive() {
+  local p; p="$(cat "$LOCK" 2>/dev/null)"
+  [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null || return 1
+  [[ "$(ps -p "$p" -o args= 2>/dev/null) " == *"watch.sh $NAME "* ]]   # not a reused PID
+}
+take_lock() {
+  lock_owner_alive && return 1
+  rm -f "$LOCK"
+  ( set -C; echo $$ > "$LOCK" ) 2>/dev/null || return 1
+  sleep 1; [ "$(cat "$LOCK" 2>/dev/null)" = $$ ]   # two copies starting together: one wins
+}
+waiting=0
+until take_lock; do
+  [ "$waiting" = 1 ] || log "another copy of watcher '$NAME' is running (pid $(cat "$LOCK" 2>/dev/null)); not starting a second one"
+  [ "$ONCE" = 1 ] && exit 1
+  waiting=1; sleep 30   # wait instead of exiting: launchd would restart it every 10 seconds
+done
+trap '[ "$(cat "$LOCK" 2>/dev/null)" = $$ ] && rm -f "$LOCK"' EXIT
+
 # --- state ---------------------------------------------------------------
 [ -f "$STATE" ] || echo '{}' > "$STATE"
 st_jq() { jq "$@" "$STATE" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"; }
@@ -210,11 +233,19 @@ flush_outbox() {
     fi
     i=$((i + 1))
   done
-  st_jq --argjson p "$total" '.inflight.posted = $p'
+  st_jq --argjson p "$total" 'if .inflight then .inflight.posted = $p else . end'
 }
 
 finish_inflight() {
   [ "$(st_get '.inflight != null')" = true ] || return 0
+  # A record without these can't be followed up and would crash every check. Drop it: its
+  # work is still queued (or its comments still unseen), so it is picked up again.
+  if ! jq -e '.inflight | (.pid|type) == "number" and (.started|type) == "number" and ([.n, .kind, .log, .rc] | all(type == "string"))' "$STATE" >/dev/null 2>&1; then
+    log "dropped a damaged in-progress record: $(jq -c .inflight "$STATE")"
+    st_jq '.inflight = null'
+    mine logs "🩹 The in-progress job record for $REPO was damaged, so I cleared it. Unfinished work will be picked up again."
+    return 0
+  fi
   flush_outbox
   local pid rcfile runlog n kind ids started rc mins from
   from="$(st_get '.inflight.from // "github"')"
