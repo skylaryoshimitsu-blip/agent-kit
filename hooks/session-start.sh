@@ -22,6 +22,12 @@ esac
 
 KIT_DIR="$(cd "$HOOK_DIR/.." && pwd)"
 
+# Golden's public repos check for client names before every push. Git needs telling once per clone.
+for d in "$KIT_DIR" "$PROJECT_DIR" "$(dirname "$PROJECT_DIR")"/*/; do
+  [ -f "$d/.githooks/private.py" ] && [ -e "$d/.git" ] && [[ "$(repo_name "$d")" == skylaryoshimitsu-blip/* ]] \
+    && git -C "$d" config core.hooksPath .githooks
+done
+
 cat <<EOF
 ## agent-kit is active
 

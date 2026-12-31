@@ -149,23 +149,45 @@ One-time setup on the Mac (Terminal):
 
 Keep the Mac plugged in during your shift (it stays awake by itself during working hours).
 Stop: `launchctl unload ~/Library/LaunchAgents/com.agentkit.watch.<name>.plist`.
-Update the kit: `git -C ~/agent-kit pull`.
 
-## Automatic PR feedback (GitHub workflow, optional)
+### Review gate (optional)
 
-For client repos where a developer reviews your PRs: their comments trigger Claude in GitHub
-Actions within about a minute — no server, uses your Claude subscription.
+A fresh Claude session that didn't write the code grades each submission: a new PR, a push to an open
+PR, or a submission comment. It checks the task, all earlier reviewer feedback and your checklist. PRs
+that touch charges, permissions or migrations get two graders. A second session then tries to disprove
+every serious problem; on charges, permissions and migrations it can only mark one "disputed".
 
-1. Install the kit in the repo (above), then:
-   `bash ../agent-kit/install-workflow.sh . --owner <your login> --reviewer <their login> --reviewer-discord-id <their Discord ID>`
-2. On your own computer: install Claude Code and run `claude setup-token`; copy the token.
-3. Repo → Settings → Secrets and variables → Actions → add `CLAUDE_CODE_OAUTH_TOKEN` (the token),
-   `DISCORD_TEAM_WEBHOOK` (shared channel), `DISCORD_LOG_WEBHOOK`, `DISCORD_APPROVALS_WEBHOOK`.
-4. Commit the workflow on a branch, open a PR, and have it merged.
+1. In `~/.agent-kit/secrets.env`, add `KOLISEUM_INGEST_SECRET` and `CLIENT_NAMES` (client names, GitHub
+   accounts and repo names, separated by commas). Alerts go to #approvals through the bot, so its token
+   and channel id must be set up as above.
+2. Save your private checklist outside every repo, such as `~/Downloads/checklist.md`: a line
+   `Version: 1`, then items `CL-1 ...`, `CL-2 ...`. Then run, with the watcher's name:
+   `bash ~/agent-kit/gate/install-mac.sh <name> ~/Downloads/checklist.md`
+   It copies the checklist to `~/.agent-kit/gate/<name>/checklist.md`, the copy the gate reads.
+3. If the project's tests need set-up (packages, a database), write a script and put its path in
+   `prepare` in `~/.agent-kit/gate/<name>.json`. It runs in each grader's own copy, and prints
+   `NAME=value` for the variables the tests need.
+4. Restart the watcher.
 
-What triggers it: the reviewer's comments and reviews on your PRs (no tag needed; "thanks" and
-approvals are ignored), and `@claude` from you or the reviewer in any PR comment or new issue.
-Your PR opening and your approvals send the reviewer a Discord note without running Claude.
+- It starts in `report` mode: it grades in the background and holds nothing back. Only you change
+  `mode` to `block`.
+- It covers the watcher's runs and your own Claude sessions on that Mac. A push you type yourself, or
+  one from a cloud session, isn't seen: use `gate.py grade <name> <pr>`.
+- Graders have no internet, no sign-ins and no way to change your clone. Where Claude's command
+  sandbox isn't available, nothing is graded and you are told.
+- Settings, checklist and grades stay in `~/.agent-kit/gate`, never in a repo, because they can name a client.
+- The note telling the reviewer that a PR is ready waits until its CI passes.
+- Limits: 30 minutes and $6 for each session, $40 a day (`grade_minutes`, `grade_usd`, `day_usd`).
 
-Remove it anytime: delete `.github/workflows/agent-kit-pr-feedback.yml` and the four secrets,
-and revoke the token in your Claude settings.
+`python3 ~/agent-kit/gate/gate.py` with `status`, `show`, `summary` or `checklist` shows the rest.
+Tests: `python3 tests/gate.py` and `bash tests/watch-state.sh`. They send nothing.
+
+## Names that must stay out of this repo
+
+The kit is public, and so is Koliseum. Before every push, `.githooks/pre-push` checks the commits being
+pushed and blocks the push if one holds a client's name, a checklist or a grade. The names can't be
+listed here, so they come from `CLIENT_NAMES`: in the Claude Code environment for cloud sessions, in
+`~/.agent-kit/secrets.env` on the Mac. Without it, every push from these two repos is blocked.
+Git turns this on once for each clone: the session start hook, `gate/install-mac.sh` and Koliseum's
+`pnpm install` do it. By hand: `git config core.hooksPath .githooks`. Edits made on GitHub's site
+aren't checked. To check all files now: `python3 .githooks/private.py`. Tests: `bash tests/private-push.sh`.
