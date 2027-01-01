@@ -57,3 +57,9 @@ New entries arrive only through a PR that Golden merges.
 - **Why:** Twice, a tested feature looked broken to Golden: a run's result was not shown where it was started, and after an approval nothing offered the next step. Every part passed its own test.
 - **Do:** Before asking for a test, walk the whole flow as Golden would, on a phone, from the last thing he taps. At each point the same screen must show what happened and the next button, and no wording may claim a step that has not happened.
 - **Source:** koliseum /feature (2026-12-23)
+
+### L-050 · Look up a service's current steps before giving Golden dashboard clicks
+- **When:** Giving Golden steps to follow in an outside dashboard, such as a hosting or database console.
+- **Why:** Steps written from memory named the wrong settings page and a switch without saying which panel it was in. Golden could not find the switch, and the wrong page led to a paid upgrade instead of a free update.
+- **Do:** Read the service's current docs first and link the exact page and panel. Name the button and what should appear. If a similar button nearby costs money, say so. If you can't see the screen, say the wording may differ.
+- **Source:** /fix (2026-12-28) · run 8dee9e1551b9

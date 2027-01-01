@@ -99,12 +99,6 @@ New entries arrive only through a PR that Golden merges.
 - **Fix:** Find which connection holds the project before calling the check blocked: look at which tool set the earlier session used, or call list_projects on each account the project's profile allows. On client work, use only the account the client's profile names. Say in the report which connection was used.
 - **Source:** koliseum /fix (2026-12-22)
 
-### L-034 · A page silently shows only the first 1,000 rows from Supabase
-- **Symptom:** A list or history looks complete, with no error, but its newest entries are missing once there are more than 1,000 rows. Local tests pass.
-- **Root cause:** The Supabase API returns at most 1,000 rows per request by default and does not say that it stopped. The test server used locally had no such limit, so the fault could not show up there.
-- **Fix:** Whenever a table can grow past 1,000 rows, load it in pages (range) until a page comes back short. Give the local test server the same limit as the real one, and test with more rows than the limit. After any bulk import, look at the largest group of rows and check that it shows in full on the live page.
-- **Source:** koliseum /feature (2026-12-23)
-
 ### L-022 · A webhook secret that is set can still be wrong: prove it with one accepted event
 - **Symptom:** The webhook endpoint answers unsigned requests with 401 instead of 'not configured', so the secret looks set up, but every real event is refused with 'bad signature'.
 - **Root cause:** The 401 only shows that some secret exists. The saved value had a line break in the middle from a bad paste, so it could never match the sender's copy.
@@ -153,6 +147,12 @@ New entries arrive only through a PR that Golden merges.
 - **Fix:** Use explicit `.ts` specifiers in any package meant to run on both, and set `allowImportingTsExtensions` in the shared tsconfig, which requires `noEmit`. Verify both directions rather than assuming: run the real runtime once against the real files, and confirm the old form actually failed, so the change is known to be necessary rather than merely harmless.
 - **Source:** 
 
+### L-034 · A page silently shows only the first 1,000 rows from Supabase
+- **Symptom:** A list or history looks complete, with no error, but its newest entries are missing once there are more than 1,000 rows. Local tests pass.
+- **Root cause:** The Supabase API returns at most 1,000 rows per request by default and does not say that it stopped. The test server used locally had no such limit, so the fault could not show up there.
+- **Fix:** Whenever a table can grow past 1,000 rows, load it in pages (range) until a page comes back short. Give the local test server the same limit as the real one, and test with more rows than the limit. After any bulk import, look at the largest group of rows and check that it shows in full on the live page.
+- **Source:** koliseum /feature (2026-12-23)
+
 ### L-035 · One request that must happen once can be sent twice: Deno resends a POST when a reused connection drops
 - **Symptom:** A function that sends one POST (start a job, charge, create) sometimes causes it twice, though the code never retries and logs a single call.
 - **Root cause:** Deno's fetch resends a request by itself when a kept-alive connection turns out to be closed. It can do that because a text body can be sent again.
@@ -164,3 +164,81 @@ New entries arrive only through a PR that Golden merges.
 - **Root cause:** The live hook also reads the test command and its output. When both a PR-creating command and sample PR URLs appear there, it records them.
 - **Fix:** Keep sample commands and URLs inside a test file, and run that file as a command of its own. If made-up runs were saved, list them, show Golden the exact delete, and remove them only after a yes.
 - **Source:** agent-kit /fix (2026-12-23)
+
+### L-038 · A test suite that passes but takes a suspiciously round time has a leftover timer
+- **Symptom:** Every test passes, yet the run takes about as long as a timeout set in the code (for example 50 seconds) while using only a few seconds of CPU.
+- **Root cause:** A time limit built with Promise.race and setTimeout is cleared only on the line after the await. When the raced call throws, that line is skipped and the timer keeps the process alive until it fires.
+- **Fix:** Clear the timer in a finally block around the race, so success, failure and a synchronous throw are all covered. Test it by spying on setTimeout and clearTimeout and checking that the same timer is cleared after a failure.
+- **Source:** /fix (2026-12-24) · run 52a5f20fc2c3
+
+### L-039 · A clean-up job that deletes old notifications also deletes the record that they were sent
+- **Symptom:** A reminder the user already read or deleted can come back as a new unread one, on the next job run or after the retention period. Found by reading the code, before it had happened live.
+- **Root cause:** The reminder job decides what was already sent by looking for the notification row itself. A retention clean-up, or a delete button in the inbox, removes that row while the source record still has its past due time, so the job sees it as never sent.
+- **Fix:** Keep the sent marker apart from the message the user can delete: a reminded-for timestamp on the source record, or a small sent log. When adding a retention job or a delete button, first search for code that reads those rows to prevent duplicates. Test it: send, delete the notification, run the job again, expect nothing new.
+- **Source:** maintenance run (2026-12-24) · run c23215cd2cf7
+
+### L-040 · A new status or type value silently switches off jobs that filter on the old one
+- **Symptom:** A scheduled reminder job runs green every time and reports 0 due, but records created through a newer flow never get their reminder.
+- **Root cause:** A later feature started saving the same event under a new value name. The job still filtered on the old value only, so it matched nothing and reported success.
+- **Fix:** When adding a value that means the same as an existing one, search the whole repo (jobs, views, triggers, UI) for the old value and decide for each place whether the new one belongs there too. When a job reports 0 for a long time, compare its filter with the values current flows actually write. Test it by creating the record through the real flow, not by inserting the value the job expects.
+- **Source:** maintenance run (2026-12-25) · run 80a5ece30062
+
+### L-041 · Saving the run result says the hooks didn't run, when the shell is just in another repo
+- **Symptom:** koliseum-finish.sh prints 'no session in the log (hooks didn't run, lesson L-003)' although the session started normally and the kit is active. It happens when the session started in one repo and the command runs from the folder of a second, attached repo.
+- **Root cause:** With CLAUDE_PROJECT_DIR unset in the shell, the kit scripts take the project folder from the git repo the shell is in. In the second repo they look for .agent/session-log.jsonl there, where no session was logged.
+- **Fix:** Run koliseum-finish.sh from the repo the session started in, and check that it prints 'saved: the run closes as ...'. Treat it as L-003 only if that repo's own session log is missing too.
+- **Source:** agent-kit routine (2026-12-25) · run d5dc693aa72f
+
+### L-042 · A cancel event that only logs a note leaves the booking live
+- **Symptom:** Reminders and today lists still show a meeting that was cancelled in the booking tool.
+- **Root cause:** The webhook handler set date, time and follow-up fields on booking, but on cancellation only wrote a history note, so every job reading those fields still saw the booking.
+- **Fix:** Undo on cancel each field the booking set, only when the cancelled time matches the one on file. Test the sequence book, cancel, rebook and reschedule then cancel the old one, checking the stored fields, not the history.
+- **Source:** maintenance run (2026-12-25) · run e5a71547033e
+
+### L-043 · A browser test runs against the old build because stopping npx leaves the server running
+- **Symptom:** After a rebuild, a browser test of a Next.js app loads pages but fails at the first in-app navigation with 'This page couldn't load', and the console says a stylesheet or script was refused because its MIME type is text/plain. The clean-up line of the test script prints 'No such process', and the app log shows EADDRINUSE (errno -98).
+- **Root cause:** The script started the server with `npx next start` and stopped the npx process. The real server is a child process that kept running and kept the port. The next run's server could not start, so the test talked to the old server, whose pages name files that the rebuild had replaced.
+- **Fix:** Start the server directly (`node node_modules/next/dist/bin/next start`), so the process id you keep is the server's own. Before a test, check that the port is free, and fail if the new server's log shows EADDRINUSE. When a build looks half broken in a test, look for an old server on the port before changing the app.
+- **Source:** routine (2026-12-25) · run 0d2713b997e2
+
+### L-044 · First-visit owner set-up: an email already signed up through Supabase's API must be replaced, not adopted
+- **Symptom:** An app creates its one owner on the first visit with the admin API. createUser returns email_exists, because someone already signed up with that email directly through the public sign-up API, or an earlier set-up stopped halfway. Set-up is stuck, or the code makes the existing account the owner.
+- **Root cause:** Supabase's sign-up API stays open even when the app has no sign-up page, so an account with the owner's email can exist before set-up, with a password and sessions that belong to someone else. Adopting it gives that person access.
+- **Fix:** Let a one-row owner table decide who the owner is: a primary key that can only be true, and a foreign key to auth.users with on delete restrict. On email_exists while there is no owner, delete the old account and create a new one, so old sessions carry a user id that means nothing. The restrict key refuses the delete if that account has just become the owner. Test it with several simultaneous set-ups, one of them with an email that has already signed up.
+- **Source:** routine (2026-12-25) · run 0d2713b997e2
+
+### L-045 · Test a Supabase migration and the app on a throwaway copy without the Supabase CLI
+- **Symptom:** A database change needs proof that the app still works, and running it on the live project or a preview branch is not allowed. A plain local Postgres lacks the Supabase roles and extensions.
+- **Root cause:** Migrations and row level security depend on things only Supabase's own Postgres image ships, and the browser app needs a REST API and a signed-in user.
+- **Fix:** Run the supabase/postgres Docker image, add stubs for what the hosted services normally create (for example auth.jwt()), and apply the migrations as the postgres role. Put PostgREST in front, plus a small proxy that answers /rest/v1 and a stand-in /auth/v1/user with a locally signed token. Build the app against it and click through with Playwright. Save function outputs before and after the change and diff them. Say in the PR that real sign-in was not tested.
+- **Source:** routine (2026-12-28) · run 41873a54dbd2
+
+### L-046 · Supabase advisor says signed-in users can see tables through GraphQL
+- **Symptom:** The security advisor raises one pg_graphql visibility warning per table and view, though the app never uses GraphQL.
+- **Root cause:** The pg_graphql extension is installed and lists every object the role can select. Revoking select would break an app that reads those tables over REST.
+- **Fix:** Confirm the code and database do not use GraphQL, then drop extension pg_graphql without cascade in a migration, so it fails if something depends on it. The postgres role can drop it on Supabase's image. The graphql endpoint stays and answers that the extension is not enabled, and the REST API keeps working.
+- **Source:** routine (2026-12-28) · run 41873a54dbd2
+
+### L-047 · Test database access rules without a database server by running the migration in PGlite
+- **Symptom:** A change adds an owner-only database function or policy, the repo has no SQL tests, and there is no throwaway or preview database to try it on.
+- **Root cause:** Access rules live in SQL, so unit tests with a fake store never exercise them.
+- **Fix:** Add @electric-sql/pglite as a dev dependency. In a normal test, create only what the migration needs (the anon and authenticated roles, stub auth.jwt() and auth.uid() that read a setting, the few tables it touches), run the real migration file, then switch with set role and assert who is allowed and who is refused, and that refused calls changed nothing.
+- **Source:** routine (2026-12-28) · run 9c32cfec93ff
+
+### L-048 · Starting the Next.js dev server can leave a generated AGENTS.md that git add -A commits
+- **Symptom:** After taking screenshots with a temporary dev server, the commit holds an AGENTS.md in the app folder that nobody wrote.
+- **Root cause:** Recent Next.js dev servers can write agent instruction files into the app directory on start.
+- **Fix:** Read git status after stopping the server and before staging, delete the files you did not write, and stage by path instead of with git add -A.
+- **Source:** routine (2026-12-28) · run 9c32cfec93ff
+
+### L-049 · Fixing the search_path warning can slow or speed SQL functions: time each one
+- **Symptom:** The Supabase advisor reports Function Search Path Mutable, and setting a path on every listed function looks like a harmless one-line fix.
+- **Root cause:** A SQL function with a SET clause can no longer be folded into the calling query. A small helper used for each row (for example in an ORDER BY) then pays call and setting overhead on every row. A helper used in row level security can move either way, because the plan and how often its body is evaluated both change.
+- **Fix:** Use alter function, one function at a time, and time the real queries before and after on a throwaway database with realistic row counts and realistic login claims, at current size and several times that. Leave a function that gets clearly slower and say its warning stays. Functions that read tables by short names need that schema in the path.
+- **Source:** /fix (2026-12-28) · run 9d2685bebdd6
+
+### L-051 · Row-level security can be on and still let any signed-in user become an admin
+- **Symptom:** Every table has row-level security and policies, but any signed-in user can read all rows, or change the role on their own profile row.
+- **Root cause:** Policies that use true for signed-in users trust anyone with an account, and with open or guest sign-ups that is anyone. An own-row update policy also covers the role columns, because policies limit rows, not columns.
+- **Fix:** List policies whose check is true, and check whether sign-ups and guest sign-ins are open. Limit rows to their owner, with admin access through a security definer function in a private schema. Protect role columns with a trigger that covers insert as well as update. Test as a normal user, an admin and signed out.
+- **Source:** /fix (2026-12-28) · run 8dee9e1551b9
