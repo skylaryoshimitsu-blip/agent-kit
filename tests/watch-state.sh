@@ -21,7 +21,7 @@ run() {
 }
 base='{"bootstrapped":true,"issues_bootstrapped":true,"on_shift":true,"discord_after":"123","since":"2026-01-01T00:00:00Z"}'
 
-# The record that crash-looped the drscc watcher on 29 Dec 2026.
+# The record that crash-looped a watcher on 29 Dec 2026.
 jq -c '.inflight = {posted: 5}' <<<"$base" > "$state"; run
 ok "damaged record: check completes" $?
 [ "$(jq -c .inflight "$state")" = null ]; ok "damaged record: cleared" $?
