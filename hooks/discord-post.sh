@@ -10,6 +10,8 @@
 #                    by default the one named like the channel
 #   --repo <o/n>     the repo it is about; by default the one of the current folder
 #   --discord-only   Koliseum already has it
+#   --bot            with approvals: send it as the bot to DISCORD_APPROVALS_CHANNEL_ID,
+#                    the channel the bot reads, instead of through the webhook
 #
 # Webhook URLs come from env vars (never from the repo):
 #   DISCORD_LOG_WEBHOOK, DISCORD_APPROVALS_WEBHOOK,
@@ -24,7 +26,7 @@ set -u
 
 channel="${1:-logs}"
 shift || true
-file=""; mention=""; kind=""; repo=""; keep=1
+file=""; mention=""; kind=""; repo=""; keep=1; bot=""
 while :; do
   case "${1:-}" in
     --file) file="${2:-}"; shift 2 || true ;;
@@ -32,6 +34,7 @@ while :; do
     --kind) kind="${2:-}"; shift 2 || true ;;
     --repo) repo="${2:-}"; shift 2 || true ;;
     --discord-only) keep=""; shift ;;
+    --bot) bot=1; shift ;;
     *) break ;;
   esac
 done
@@ -47,6 +50,13 @@ case "$channel" in
   team)      url="${DISCORD_TEAM_WEBHOOK:-}" ;;
   *) echo "discord-post: unknown channel '$channel'" >&2; exit 0 ;;
 esac
+
+if [ -n "$bot" ]; then
+  [ "$channel" = approvals ] || { echo "discord-post: --bot is for approvals only" >&2; exit 0; }
+  url=""
+  [ -n "${DISCORD_BOT_TOKEN:-}" ] && [[ "${DISCORD_APPROVALS_CHANNEL_ID:-}" =~ ^[0-9]+$ ]] \
+    && url="https://discord.com/api/v10/channels/$DISCORD_APPROVALS_CHANNEL_ID/messages"
+fi
 
 # Redact anything that looks like a secret before it leaves the machine.
 redacted="$(printf '%s' "$msg" | sed -E \
@@ -104,13 +114,14 @@ mirror=""
 [ "$channel" = logs ] && mirror="${DISCORD_LOG_MIRROR_WEBHOOK:-}"
 
 send_to() {  # send_to <url> <label>
-  local u="$1" label="$2"
+  local u="$1" label="$2" auth=(-H "X-Kit: 1")
+  [ -n "$bot" ] && auth=(-H "Authorization: Bot $DISCORD_BOT_TOKEN")
   if [ -n "$file" ] && [ -f "$file" ]; then
-    curl -sS --max-time 30 --form-string "payload_json=$payload" \
+    curl -fsS --max-time 30 "${auth[@]}" --form-string "payload_json=$payload" \
       -F "files[0]=@$file" "$u" >/dev/null 2>&1 || \
       echo "discord-post: send with attachment to '$label' failed" >&2
   else
-    curl -sS --max-time 8 -H 'Content-Type: application/json' \
+    curl -fsS --max-time 8 "${auth[@]}" -H 'Content-Type: application/json' \
       -d "$payload" "$u" >/dev/null 2>&1 || \
       echo "discord-post: send to '$label' failed" >&2
   fi
@@ -119,7 +130,7 @@ send_to() {  # send_to <url> <label>
 if [ -z "$wanted" ]; then
   echo "discord-post: kept in Koliseum; '$kind' is switched off for Discord there" >&2
 elif [ -z "$url" ]; then
-  echo "discord-post: webhook for '$channel' not set; message not sent" >&2
+  echo "discord-post: $([ -n "$bot" ] && echo "DISCORD_BOT_TOKEN or DISCORD_APPROVALS_CHANNEL_ID" || echo "webhook for '$channel'") not set; message not sent" >&2
 else
   send_to "$url" "$channel"
 fi

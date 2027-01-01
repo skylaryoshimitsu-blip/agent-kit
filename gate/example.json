@@ -1,0 +1,10 @@
+{
+  "repo": "owner/repo",
+  "local_path": "~/code/repo",
+  "reviewer": "their-github-login",
+  "base": "main",
+  "issues": [2],
+  "mode": "report",
+  "prepare": "",
+  "approvals_channel": ""
+}

@@ -53,6 +53,12 @@ STATE_DIR="$HOME_DIR/watch/state"; LOG_DIR="$HOME_DIR/watch/logs"
 mkdir -p "$STATE_DIR" "$LOG_DIR" "$REPORT_DIR"
 STATE="$STATE_DIR/$NAME.json"
 GH="${GH_BIN:-gh}"; CLAUDE="${CLAUDE_BIN:-claude}"
+# The review gate (gate/gate.py), when it is set up for this project.
+gate_on() { [ -f "$HOME_DIR/gate/$NAME.json" ]; }
+gate_tick() {  # check in with Koliseum, and look for reviewer answers; in the background
+  gate_on && [ "${DRY_RUN:-0}" != 1 ] || return 0
+  python3 "$KIT/gate/gate.py" tick "$NAME" "$1" "$HOURS" "$DAYS" >> "$LOG_DIR/gate-$NAME.log" 2>&1 &
+}
 
 log() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" | tee -a "$LOG_DIR/$NAME-$(date +%Y-%m-%d).log" >&2; }
 # Discord posts never write to stdout (gather_target's stdout is the work list).
@@ -107,7 +113,7 @@ st_jq() { jq "$@" "$STATE" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"; }
 st_jq '.seen //= [] | .noticed //= [] | .announced //= [] | .approved //= [] | .bootstrapped //= false | .since //= ""
        | .issues_bootstrapped //= false | .fails //= {} | .inflight //= null | .paused_until //= 0
        | .on_shift //= false | .shift //= {comments: 0, runs: 0, notes: 0} | .status_msg //= ""
-       | .discord_after //= "" | .cmds //= [] | .report //= {shifts: 0, draft: ""}'
+       | .discord_after //= "" | .held //= [] | .cmds //= [] | .report //= {shifts: 0, draft: ""}'
 st_get() { jq -r "$1" "$STATE"; }
 # any(...) behaves the same in every jq version (index() on arrays differs between versions).
 st_has() { jq -e --arg k "$1" --arg v "$2" '(.[$k] // []) | any(.[]; . == $v)' "$STATE" >/dev/null; }
@@ -122,6 +128,38 @@ trivial() {
   [[ "$b" =~ ^(thanks|thank\ you|thx|ty|lgtm|looks\ good|looks\ good\ to\ me|nice|great|perfect|ok|okay|approved|merged|done)[[:space:][:punct:]]*$ ]] && return 0
   printf '%s' "$b" | grep -qE '[a-z0-9]' || return 0
   return 1
+}
+
+# --- notes that wait for CI -------------------------------------------------
+# With the review gate on, the reviewer is told a PR is ready only once its CI has passed.
+hold_note() { st_jq --arg n "$1" --arg t "$2" --argjson at "$(date +%s)" '.held += [{n: $n, text: $t, at: $at, told: false}]'; }
+
+# CI on a PR's newest commit: pass, fail, pending, none, or unknown (GitHub not reached).
+ci_state() {
+  local sha
+  sha="$($GH api "repos/$REPO/pulls/$1" --jq .head.sha 2>>"$LOG_DIR/gh.err")" && [ -n "$sha" ] || { echo unknown; return; }
+  $GH api "repos/$REPO/commits/$sha/check-runs?per_page=100" 2>>"$LOG_DIR/gh.err" | jq -r '
+    .check_runs | if length == 0 then "none"
+      elif any(.[]; .status == "completed" and (.conclusion | IN("success", "neutral", "skipped") | not)) then "fail"
+      elif all(.[]; .status == "completed") then "pass" else "pending" end' 2>/dev/null | grep . || echo unknown
+}
+
+release_held() {
+  local held h n text at ci
+  held="$(st_get '.held | length')"; [ "$held" -gt 0 ] || return 0
+  while IFS= read -r h; do
+    n="$(jq -r .n <<<"$h")"; text="$(jq -r .text <<<"$h")"; at="$(jq -r .at <<<"$h")"
+    ci="$(ci_state "$n")"
+    # Some changes start no CI at all: after 10 minutes without any, there is nothing to wait for.
+    if [ "$ci" = pass ] || { [ "$ci" = none ] && [ $(( $(date +%s) - at )) -ge 600 ]; }; then
+      team "$text"; st_count notes; log "CI $ci on #$n: sent the held note"
+      st_jq --argjson h "$h" '.held -= [$h]'
+    elif [ "$ci" = fail ] && [ "$(jq -r .told <<<"$h")" = false ]; then
+      st_jq --argjson h "$h" '.held |= map(if . == $h then .told = true else . end)'
+      DISCORD_APPROVALS_CHANNEL_ID="$DISCORD_APPROVALS_CHANNEL_ID" bash "$KIT/hooks/discord-post.sh" approvals --bot "❓ CI failed on PR #$n, so I'm holding the note to $REVIEWER. It goes out when CI passes. To send it now, reply: \`#$n send the ready note\`
+https://github.com/$REPO/pull/$n" >&2
+    fi
+  done <<< "$(jq -c '.held[]' "$STATE")"
 }
 
 # --- live status message (edited in place) --------------------------------
@@ -226,7 +264,8 @@ flush_outbox() {
     tx="$(jq -r --argjson i "$i" '.[$i].text // ""' "$ob")"
     if [ -n "$tx" ]; then
       case "$ch" in
-        team) if [ "$men" = true ]; then team "$tx"; st_count notes; else bash "$KIT/hooks/discord-post.sh" team "$tx" >&2; fi ;;
+        team) if [ "$men" = true ] && gate_on && [[ "$tx" =~ PR\ #([0-9]+) ]]; then hold_note "${BASH_REMATCH[1]}" "$tx"
+              elif [ "$men" = true ]; then team "$tx"; st_count notes; else bash "$KIT/hooks/discord-post.sh" team "$tx" >&2; fi ;;
         approvals) mine approvals "$tx" ;;
         *) mine logs "$tx" ;;
       esac
@@ -394,6 +433,11 @@ poll_discord() {
       react "$id"; local per; per="$(printf '%s' "$text" | sed -E 's/^[[:space:]]*[Rr][Ee][Pp][Oo][Rr][Tt][[:space:]]+[Nn][Oo][Ww]//' | sed -E 's/^[[:space:]:,-]+|[[:space:]]+$//g')"
       queue_cmd report report "$per"
       if [ -n "$per" ]; then mine approvals "Drafting the progress report for: $per"; else mine approvals "Drafting the progress report now."; fi
+    elif [ -n "$n" ] && [[ "$low" == *"send the ready note"* ]] && jq -e --arg n "$n" 'any(.held[]; .n == $n)' "$STATE" >/dev/null; then
+      react "$id"
+      while IFS= read -r ref; do team "$(jq -r . <<<"$ref")"; st_count notes; done <<< "$(jq -c --arg n "$n" '.held[] | select(.n == $n) | .text' "$STATE")"
+      st_jq --arg n "$n" '.held |= map(select(.n != $n))'
+      mine approvals "Sent the note about #$n to $REVIEWER."
     elif [ -n "$n" ]; then
       # Several watchers can share #approvals. Only the one whose repo has #n acts and
       # replies; the others say in #logs that they left it, so nothing happens silently.
@@ -494,7 +538,10 @@ check() {
     n="$(jq -r .number <<<"$p")"; url="$(jq -r .url <<<"$p")"; draft="$(jq -r .isDraft <<<"$p")"
     if [ "$draft" = false ] && ! st_has announced "$n"; then
       st_add announced "$n"
-      if [ "$bootstrapped" = true ]; then team "PR #$n ready for your review — $url"; st_count notes; log "announced PR #$n"; fi
+      if [ "$bootstrapped" = true ]; then
+        if gate_on; then hold_note "$n" "PR #$n ready for your review — $url"; log "PR #$n: ready note waits for CI"
+        else team "PR #$n ready for your review — $url"; st_count notes; log "announced PR #$n"; fi
+      fi
     fi
     work="$work$(gather_target "$n" 1 "$url" "$bootstrapped")"$'\n'
   done <<< "$(jq -c '.[]' <<<"$prs")"
@@ -564,10 +611,14 @@ while :; do
     poll_discord
     launch_cmd
     check
+    release_held
+    gate_tick on
     status_line
   else
     finish_inflight
     poll_discord
+    release_held
+    gate_tick off
     if [ "$(st_get .on_shift)" = true ]; then
       st_jq '.on_shift = false | .report.shifts = ((.report.shifts // 0) + 1)'
       mine logs "🔴 Shift ended — comments seen: $(st_get .shift.comments), Claude runs: $(st_get .shift.runs), notes to $REVIEWER: $(st_get .shift.notes)."
