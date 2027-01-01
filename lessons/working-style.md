@@ -22,12 +22,6 @@ New entries arrive only through a PR that Golden merges.
 - **Do:** `git stash -u` the current changes, rebuild, and try to reproduce the same error on the prior commit. If it reproduces identically, it's pre-existing — document it as such (e.g. in the PR body) rather than fixing it as part of the current task. Then `git stash pop` and rebuild again to confirm the working tree is back to normal (typecheck/build pass) before continuing.
 - **Source:** content-studio /feature (2026-12-04)
 
-### L-016 · A merged lessons PR can carry an empty diff if two proposals collide on the same ID
-- **When:** A lessons PR shows as merged on GitHub, but the proposed lesson never shows up in lessons/fixes.md or working-style.md locally after pulling main.
-- **Why:** lessons.sh assigns the next free lesson ID (e.g. L-013) at propose time, based on main as it was then. If a second lessons PR is open at the same time and gets merged first, the first PR's branch is later updated against the new main (e.g. via GitHub's "Update branch" or a manual merge of main into it) to resolve the now-duplicate ID heading. That update can resolve the conflict by keeping main's version of the file, which silently drops the branch's own new lesson — the PR still merges cleanly afterward, with a clean (empty) diff, no error or warning anywhere.
-- **Do:** After merging and pulling any lessons PR, confirm the specific lesson is actually present (`grep` for its title or `git diff <prev-main>..<new-main> -- lessons/` and check it is non-empty), not just that the PR shows merged=true. If a second lessons PR is still open while one just merged, update the second branch yourself with `lessons.sh propose` again against the new main (which assigns a fresh, non-colliding ID) rather than letting an automatic branch update silently resolve the conflict.
-- **Source:** agent-kit /report (2026-12-04)
-
 ### L-023 · Do the step yourself; when only Golden can do it, say why and make it one short action
 - **When:** Handing Golden a step, especially one Golden has already done once, such as saving a secret or editing a pull request.
 - **Why:** Golden was asked to edit a PR description that the agent could edit, and to save a secret again without being told plainly that the first copy did not match. Both cost time and trust.
@@ -57,3 +51,9 @@ New entries arrive only through a PR that Golden merges.
 - **Why:** Twice, a tested feature looked broken to Golden: a run's result was not shown where it was started, and after an approval nothing offered the next step. Every part passed its own test.
 - **Do:** Before asking for a test, walk the whole flow as Golden would, on a phone, from the last thing he taps. At each point the same screen must show what happened and the next button, and no wording may claim a step that has not happened.
 - **Source:** koliseum /feature (2026-12-23)
+
+### L-050 · Look up a service's current steps before giving Golden dashboard clicks
+- **When:** Giving Golden steps to follow in an outside dashboard, such as a hosting or database console.
+- **Why:** Steps written from memory named the wrong settings page and a switch without saying which panel it was in. Golden could not find the switch, and the wrong page led to a paid upgrade instead of a free update.
+- **Do:** Read the service's current docs first and link the exact page and panel. Name the button and what should appear. If a similar button nearby costs money, say so. If you can't see the screen, say the wording may differ.
+- **Source:** /fix (2026-12-28) · run 8dee9e1551b9
