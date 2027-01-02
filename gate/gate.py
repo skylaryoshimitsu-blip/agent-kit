@@ -47,6 +47,8 @@ DEFAULTS = {
     "summary_after": 5,
     "prepare": "",               # script run in each grader's copy; prints NAME=value for its tests
     "local_path": "",
+    "found": False,              # one of Golden's own repos, graded from GitHub by gate/all.py
+    "own_usd": 25,               # of day_usd, the most those may use together; the rest is kept for clients
     "approvals_channel": "",     # id of the bot's #approvals channel; else DISCORD_APPROVALS_CHANNEL_ID
     # A change to a file matching this gets two graders.
     "risk": r"migrat|schema|\.sql$|pay|stripe|charg|credit|invoic|billing|ledger|refund|pric|checkout|"
@@ -148,6 +150,8 @@ def api(path):
             got = json.loads(text)
         except ValueError:
             return None
+        if isinstance(got, dict) and "items" in got:    # a search
+            got = got["items"]
         if not isinstance(got, list):
             return got
         out += got
@@ -175,7 +179,7 @@ def configs():
 
 def config(name):
     raw = load(os.path.join(ROOT, name + ".json"))
-    if not isinstance(raw, dict) or not raw.get("repo") or not raw.get("reviewer"):
+    if not isinstance(raw, dict) or not raw.get("repo") or not (raw.get("reviewer") or raw.get("found")):
         return None
     c = dict(DEFAULTS, **raw)
     c["name"] = name
@@ -204,11 +208,13 @@ def record(c, row):
         f.write(json.dumps(dict(row, at=now())) + "\n")
 
 
-def spent_today(c):
-    """Every project shares the day's limit."""
+def spent_today(c, found=False):
+    """Every project shares the day's limit. With found, only what Golden's own repos used."""
     today = dt.date.today()
     total = 0.0
     for each in configs() or [c]:
+        if found and not each["found"]:
+            continue
         for r in rows(each, "cost"):
             at = dt.datetime.strptime(r["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
             if at.astimezone().date() == today:
@@ -304,6 +310,8 @@ def checkout_of(c, cmd, cwd):
 
 def config_for(sub, cmd, cwd):
     for c in configs():
+        if c["found"]:                              # graded from GitHub, once the PR is quiet
+            continue
         if sub["repo"]:
             if sub["repo"].lower() == c["repo"].lower():
                 return c, checkout_of(c, cmd, cwd)
@@ -534,6 +542,10 @@ def sealed_settings(cwd):
 def ask(cwd, prompt, schema, minutes, usd, tools="Bash,Read,Grep,Glob,Write,Edit", extra=None):
     """Returns (status, answer, dollars, seconds). Any status but "ok" has no answer."""
     env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
+    # The settings file's sign-in wins, as it does for the watcher. Terminal's own copy can be out of date.
+    token = re.search(r"^(?:export\s+)?CLAUDE_CODE_OAUTH_TOKEN=[\"']?([^\s\"']+)", read(os.path.join(HOME, "secrets.env")), re.M)
+    if token:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token.group(1)
     env.update({"PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": os.path.join(cwd, "tmp")}, **(extra or {}))
     os.makedirs(env["TMPDIR"], exist_ok=True)
     args = [CLAUDE, "-p", prompt, "--setting-sources", "", "--settings", json.dumps(sealed_settings(cwd)),
@@ -592,11 +604,16 @@ def stopped(status, c):
     return Stop("crashed", status if status in ("access", "sandbox") else "crash")
 
 
+def left_today(c):
+    left = c["day_usd"] - spent_today(c)
+    return min(left, c["own_usd"] - spent_today(c, found=True)) if c["found"] else left
+
+
 def budget(c, sessions):
     """Dollars each session may use, so that together they stay inside the day's limit."""
-    each = min(c["grade_usd"], (c["day_usd"] - spent_today(c)) / sessions)
+    each = min(c["grade_usd"], left_today(c) / sessions)
     if each < min(2, c["grade_usd"]):
-        raise Stop("stopped", "limit", limit="Today's $%s limit is used up. Nothing more is graded today." % c["day_usd"])
+        raise Stop("stopped", "limit", limit="Today's $%s limit is used up. Nothing more is graded today." % (c["own_usd"] if c["found"] else c["day_usd"]))
     return each
 
 
@@ -651,12 +668,12 @@ def gather(c, job, d):
             continue
         text = "# #%s %s\n\nBy %s\n\n%s\n" % (n, issue["title"], issue["user"]["login"], issue["body"] or "")
         for x in said:
-            role = "REVIEWER" if x["by"].lower() == c["reviewer"].lower() else "author side"
+            role = "REVIEWER" if x["by"].lower() == (c.get("reviewer") or "").lower() else "author side"
             text += "\n---\n## %s, %s (%s)\n\n%s\n" % (x["by"], x["at"], role, x["body"])
         save(os.path.join(d, "thread-%s.md" % n), text)
         for link in re.findall(r"https://github\.com/user-attachments/[^\s)>\"']+", text):
             missing.append("an attachment on #%s was not downloaded: %s" % (n, link))
-    shutil.copy(os.path.join(c["dir"], "checklist.md"), os.path.join(d, "checklist.md"))
+    save(os.path.join(d, "checklist.md"), checklist_text(c))
     return missing
 
 
@@ -670,11 +687,13 @@ def snapshot(job, base_name, d):
     git(repo, "fetch", "-q", "origin", "+refs/remotes/origin/*:refs/gate/*", timeout=600)
     if not git(repo, "cat-file", "-t", job["sha"]):
         sh(["git", "-C", repo, "-c", "protocol.file.allow=always", "fetch", "-q", "origin", job["sha"]], timeout=600)
-    base = git(repo, "merge-base", "refs/gate/" + base_name, job["sha"]) or job.get("base") or ""
+    base = job.get("from") or git(repo, "merge-base", "refs/gate/" + base_name, job["sha"]) or job.get("base") or ""
     rc, _, _ = sh(["git", "-C", repo, "checkout", "-q", "--detach", job["sha"]], timeout=600)
     if rc or not git(repo, "cat-file", "-t", base or "none"):
         raise Stop("crashed", "crash")
     git(repo, "remote", "remove", "origin")
+    if job.get("from"):                             # some projects' own tests compare with the main branch
+        git(repo, "update-ref", "refs/remotes/origin/" + base_name, base)
     return base
 
 
@@ -684,11 +703,28 @@ def risky(c, repo, base, sha):
     return any(re.search(c["risk"], f, re.I) for f in code)
 
 
+# The lock file decides. Nothing in the PR gets to run: no install scripts, no pnpm hooks, no other git.
+# Packages are copied, because a grader may change its copy and pnpm otherwise shares one with every project.
+INSTALLS = {
+    "pnpm-lock.yaml": ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile", "--package-import-method=clone-or-copy"],
+    "package-lock.json": ["npm", "ci", "--ignore-scripts", "--git=git", "--no-audit", "--no-fund"],
+}
+
+
+def install(repo, env):
+    for lock, command in INSTALLS.items():
+        if os.path.exists(os.path.join(repo, lock)):
+            rc, _, _ = sh(command, cwd=repo, env=dict(env, CI="1"), timeout=900)
+            return ("The packages in %s are installed, without their install scripts." % lock if rc == 0 else
+                    "Installing the packages in %s FAILED: tests may not run. If you needed them to judge this, say so." % lock)
+    return "No set-up for this kind of project. Use what is installed."
+
+
 def prepare(c, d):
     """The project's own set-up, from the private settings. Returns the variables its tests need."""
-    if not c["prepare"]:
-        return {}, "No set-up script. Use what is installed."
     env = {k: os.environ[k] for k in PASS_ENV if k in os.environ and k not in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")}
+    if not c["prepare"]:
+        return {}, install(os.path.join(d, "repo"), env) if c["found"] else "No set-up script. Use what is installed."
     rc, out, _ = sh(["bash", os.path.expanduser(c["prepare"])], cwd=os.path.join(d, "repo"), env=env, timeout=900)
     got = dict(re.findall(r"^([A-Z_][A-Z0-9_]*)=(.*)$", out, re.M))
     return got, "Set-up %s. Variables set for you: %s." % ("ran" if rc == 0 else "FAILED: tests may not run", ", ".join(got) or "none")
@@ -858,7 +894,7 @@ def finish(c, job, res, d, stop):
     if areas or count["disputed"]:
         alert(c, "serious", pr, areas=", ".join(a.replace("_", " ") for a in areas) or "something the two checks disagree on",
               counts="%d confirmed, %d disputed by the second check, %d not checked twice" % (count["confirmed"], count["disputed"], count["unchecked"]))
-    if res["verdict"] == "question":
+    if res["verdict"] == "question" and not c["found"]:   # nobody waits for these: the log line is enough
         alert(c, "question", pr)
     if res["verdict"] == "fail" and res["scope"] == "full" and pr and fails_in_a_row(c, pr) == 3:
         alert(c, "fails", pr)
@@ -948,12 +984,7 @@ def tell_once(c, key, kind, pr=None, **words):
 
 
 # --- the watcher's regular visit ----------------------------------------------
-def tick(c, on_shift, hours, days):
-    lock = open(os.path.join(c["dir"], "tick.lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return
+def revive(c):
     # A grade whose process died (the Mac restarted) never says so itself.
     for key in os.listdir(os.path.join(c["dir"], "runs")):
         d = os.path.join(c["dir"], "runs", key)
@@ -968,6 +999,15 @@ def tick(c, on_shift, hours, days):
             save(os.path.join(d, "retried"), now())
             os.remove(os.path.join(d, "pid"))
             detach(["run", c["name"], key], os.path.join(d, "gate.log"))
+
+
+def tick(c, on_shift, hours, days):
+    lock = open(os.path.join(c["dir"], "tick.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+    revive(c)
     state_path = os.path.join(c["dir"], "tick.json")
     state = load(state_path, {})
     # A little under 10 minutes, because the watcher looks every few minutes.
@@ -1023,21 +1063,28 @@ def summary(c):
 
 
 # --- the checklist -------------------------------------------------------------
+def checklist_text(c):
+    """A project's own checklist. Golden's repos also get the general one, which no client's project reads."""
+    own = read(os.path.join(c["dir"], "checklist.md"))
+    return "\n\n".join(t.strip() for t in (read(os.path.join(ROOT, "general.md")) if c["found"] else "", own) if t.strip()) + "\n"
+
+
 def checklist_version(c):
-    m = re.search(r"^Version: (\d+)", read(os.path.join(c["dir"], "checklist.md")), re.M)
+    m = re.search(r"^Version: (\d+)", checklist_text(c), re.M)
     return int(m.group(1)) if m else 0
 
 
 def checklist(c, args):
     path = os.path.join(c["dir"], "checklist.md")
     text = read(path)
-    if not checklist_version(c):
+    version = re.search(r"^Version: (\d+)", text, re.M)
+    if not version:
         say("no checklist yet: put it at %s, with a line \"Version: 1\"" % path)
         return
     if args[:1] == ["add"] and len(args) == 2 and args[1].strip():
         old = os.path.join(c["dir"], "checklist-versions")
         os.makedirs(old, exist_ok=True)
-        v = checklist_version(c)
+        v = int(version.group(1))
         shutil.copy(path, os.path.join(old, "v%d.md" % v))
         last = max([int(n) for n in re.findall(r"^CL-(\d+)", text, re.M)] or [0])
         text = re.sub(r"^Version: \d+", "Version: %d" % (v + 1), text, count=1, flags=re.M)
@@ -1080,6 +1127,9 @@ def main(a):
     elif cmd == "grade":
         pr = api("repos/%s/pulls/%s" % (c["repo"], a[2]))
         folder = os.path.expanduser(c["local_path"])
+        if c["found"]:
+            print("this repo is graded from GitHub, by gate/all.py", file=sys.stderr)
+            return 1
         if not pr or not folder:
             print("can't read that PR, or local_path isn't set", file=sys.stderr)
             return 1

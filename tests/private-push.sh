@@ -31,6 +31,8 @@ echo "acme-app" > a.md; c; echo fine > a.md; c; try "a name that a later commit 
 echo fine > a.md; c; try "a name in the branch name" blocked acme-app
 echo "CL-1 Something private" > a.md; c; try "checklist text" blocked b5
 echo x > checklist.md; c; try "a checklist file" blocked b6
+echo "G-1 Something private" > a.md; c; try "general checklist text" blocked b10
+echo x > general-checklist-private.md; c; try "the general checklist file" blocked b11
 echo "wile e" >> old.md; c; try "one more line in a file that already had a name" blocked b7
 unset CLIENT_NAMES
 echo fine2 > a.md; c; try "no CLIENT_NAMES" blocked b8
