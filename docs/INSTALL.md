@@ -182,6 +182,29 @@ every serious problem; on charges, permissions and migrations it can only mark o
 `python3 ~/agent-kit/gate/gate.py` with `status`, `show`, `summary` or `checklist` shows the rest.
 Tests: `python3 tests/gate.py` and `bash tests/watch-state.sh`. They send nothing.
 
+### Review gate for all of your own repos (optional)
+
+The gate above covers one client project, worked on from this Mac. This grades every pull request you open
+in your own GitHub repos, wherever the work was done: cloud sessions, Koliseum's agents or your own pushes.
+
+1. Save a private general checklist outside every repo, in the same form as above (`Version: 1`, then items).
+2. Start with one repo: `bash ~/agent-kit/gate/install-all-mac.sh <github account> ~/Downloads/general.md <repo>`
+3. Later, for every repo: `bash ~/agent-kit/gate/install-all-mac.sh <github account> "" all`. New repos are then
+   covered by themselves. Name the ones to leave out under `skip` in `~/.agent-kit/gate/all.json`.
+
+- Every 5 minutes it asks GitHub what is new. A pull request is graded once it has merged, or when its newest
+  commit is 15 minutes old. Ones that change only documents are skipped; `CLAUDE.md` and `.claude/` count as code.
+- It installs the packages in `pnpm-lock.yaml` or `package-lock.json` for the tests, without running their
+  install scripts. Other projects are graded with what the Mac has.
+- It only reports. Nothing is written to GitHub, and only serious findings and a broken gate reach your phone.
+  Every grade is a line in #logs.
+- One grade at a time, and a client project's goes first. Together these use at most $25 of the $40 a day (`own_usd`).
+- It checks in with Koliseum as `review-gate`, so you are told if it stops. If the Mac sleeps, that is a second
+  alert next to the watcher's.
+- A repo in another account is never covered by this. Set a client's project up by itself, as above.
+
+`python3 ~/agent-kit/gate/all.py status` shows what is waiting. Tests: `python3 tests/gate-all.py`.
+
 ## Names that must stay out of this repo
 
 The kit is public, and so is Koliseum. Before every push, `.githooks/pre-push` checks the commits being

@@ -39,7 +39,7 @@ with open(d + "claude.lock", "w") as l:
     with open(d + "calls.jsonl", "a") as f:
         f.write(json.dumps({"kind": kind, "cwd": os.getcwd(), "env": dict(os.environ), "args": a[1:],
           "files": sorted(os.listdir("inputs")) if os.path.isdir("inputs") else [],
-          "remotes": os.popen("git -C repo remote 2>/dev/null").read(), "head": os.popen("git -C repo rev-parse HEAD 2>/dev/null").read().strip()}) + "\n")
+          "remotes": os.popen("git -C repo remote 2>/dev/null").read(), "main": os.popen("git -C repo rev-parse -q --verify origin/main 2>/dev/null").read().strip(), "head": os.popen("git -C repo rev-parse HEAD 2>/dev/null").read().strip()}) + "\n")
     answers = json.load(open(d + "answers.json"))
     mine = answers.get(kind) or ["crash"]
     now = mine.pop(0) if len(mine) > 1 else mine[0]
