@@ -33,6 +33,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 HOME = os.environ.get("AGENT_KIT_HOME") or os.path.expanduser("~/.agent-kit")
 ROOT = os.path.join(HOME, "gate")
+# Each grade's throwaway copies. Outside ~/.agent-kit, which a sealed session can't read: on a Mac
+# that also covers its own folder if it is in there.
+WORK = os.path.expanduser("~/.cache/agent-kit-gate")
 GH = os.environ.get("GH_BIN", "gh")
 CLAUDE = os.environ.get("CLAUDE_BIN", "claude")
 
@@ -68,7 +71,7 @@ ALERTS = {
               "Nothing yet if it is the first one. If it repeats, start a session to look at it."),
     "access": ("Access expired", "The review gate could not sign in to Claude or GitHub.",
                "Sign in again on the Mac (`claude`, or `gh auth login`)."),
-    "sandbox": ("Review gate can't seal the grader", "The sandbox is not available here, so nothing was graded.",
+    "sandbox": ("Review gate can't seal the grader", "The sealed grader could not run commands on the code, so nothing was graded.",
                 "Run it on the Mac, or start a session to look at it."),
     "serious": ("Serious finding", "The gate found a problem involving {areas}. {counts}.",
                 "Read the grade before this PR merges."),
@@ -480,7 +483,7 @@ SCHEMA_GRADE = {"type": "object",
                 "required": ["verdict", "summary", "commands_worked", "blocking", "notes", "checklist", "tests_run", "missing_inputs"],
                 "properties": {
                     "verdict": {"enum": ["pass", "fail", "question"]}, "summary": {"type": "string"},
-                    "commands_worked": {"type": "boolean", "description": "false if your shell could not run commands"},
+                    "commands_worked": {"type": "boolean", "description": "false if your shell could not run commands, or could not read repo/ or inputs/"},
                     "blocking": {"type": "array", "items": SCHEMA_FINDING},
                     "notes": {"type": "array", "items": {"type": "object", "required": ["title", "area", "detail"], "properties": {
                         "title": {"type": "string"}, "area": {"enum": AREAS}, "detail": {"type": "string"}}}},
@@ -514,11 +517,13 @@ def sandbox_ready():
     return bool(shutil.which("bwrap") and shutil.which("socat"))
 
 
-def sealed_settings():
+def sealed_settings(cwd):
     private = ["~/.agent-kit", "~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.git-credentials", "~/.config/gh",
                "~/.config/gcloud", "~/.docker", "~/.claude/projects", "~/Library/Keychains", "~/Library/Application Support"]
     if not HOME.startswith(os.path.expanduser("~/.agent-kit")):
         private.append(HOME)
+    # Nor what the other sessions of this grade were given or wrote.
+    private += [os.path.join(os.path.dirname(cwd), n) for n in ("a", "b", "second", "look", "inputs") if n != os.path.basename(cwd)]
     return {"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
                         "autoAllowBashIfSandboxed": True,
                         "network": {"allowedDomains": [], "strictAllowlist": True, "allowLocalBinding": True},
@@ -531,7 +536,7 @@ def ask(cwd, prompt, schema, minutes, usd, tools="Bash,Read,Grep,Glob,Write,Edit
     env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
     env.update({"PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": os.path.join(cwd, "tmp")}, **(extra or {}))
     os.makedirs(env["TMPDIR"], exist_ok=True)
-    args = [CLAUDE, "-p", prompt, "--setting-sources", "", "--settings", json.dumps(sealed_settings()),
+    args = [CLAUDE, "-p", prompt, "--setting-sources", "", "--settings", json.dumps(sealed_settings(cwd)),
             "--strict-mcp-config", "--tools", tools, "--max-budget-usd", "%.2f" % usd,
             "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(schema)]
     if tools:
@@ -730,7 +735,7 @@ def settle(blockers, results):
 def grade(c, key):
     d = os.path.join(c["dir"], "runs", key)
     job = load(os.path.join(d, "job.json"))
-    work = os.path.join(d, "work")
+    work = os.path.join(WORK, key)
     began = time.time()
     res = {"key": key, "pr": job["pr"], "sha": job["sha"], "scope": job["scope"], "kind": job["kind"],
            "checklist": checklist_version(c), "graders": 0, "findings": [], "notes": [], "missing": [], "summary": ""}
@@ -749,6 +754,7 @@ def grade(c, key):
         if not sandbox_ready():
             raise Stop("crashed", "sandbox")
         shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(WORK, mode=0o700, exist_ok=True)
         os.makedirs(work)
         res["missing"] = gather(c, job, os.path.join(work, "inputs"))
         base = snapshot(job, c["base"], os.path.join(work, "look"))
