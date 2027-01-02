@@ -237,6 +237,12 @@ class Gate(unittest.TestCase):
         settings = json.loads(call["args"][call["args"].index("--settings") + 1])
         self.assertTrue(settings["sandbox"]["failIfUnavailable"] and settings["sandbox"]["network"]["strictAllowlist"])
         self.assertFalse(settings["sandbox"]["allowUnsandboxedCommands"])
+        # On a Mac a refused folder is refused all the way down, even to a session that works in it.
+        refused = [os.path.expanduser(p).replace(os.path.expanduser("~"), call["env"]["HOME"]) for p in settings["sandbox"]["filesystem"]["denyRead"]]
+        self.assertEqual([p for p in refused if (call["cwd"] + "/").startswith(p + "/")], [])
+        for other in ("b", "second", "look", "inputs"):
+            self.assertIn(os.path.join(os.path.dirname(call["cwd"]), other), refused)
+        self.assertFalse(os.path.exists(call["cwd"]))
         self.assertEqual(before, self.git("for-each-ref") + self.git("status", "--porcelain"))
 
     def test_no_sandbox_means_no_grade(self):
